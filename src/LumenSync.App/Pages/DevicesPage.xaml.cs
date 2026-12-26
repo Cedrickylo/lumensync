@@ -25,7 +25,6 @@ public sealed partial class DevicesPage : Page
         {
             ApplyResponsiveLayout();
             RebuildDevicesList();
-            LoadAlsUi();
             if (!string.IsNullOrEmpty(_pendingCalibrateDeviceId))
             {
                 string id = _pendingCalibrateDeviceId;
@@ -57,9 +56,6 @@ public sealed partial class DevicesPage : Page
             MainHeaderActionCol.Width = new GridLength(0);
             Grid.SetRow(MainHeaderActions, 1); Grid.SetColumn(MainHeaderActions, 0);
             MainHeaderActions.HorizontalAlignment = HorizontalAlignment.Left;
-
-            AlsBtnCol.Width = new GridLength(0);
-            Grid.SetRow(AlsResumeBtn, 1); Grid.SetColumn(AlsResumeBtn, 0);
 
             CalHeaderActionCol.Width = new GridLength(0);
             Grid.SetRow(CalHeaderActions, 1); Grid.SetColumn(CalHeaderActions, 0);
@@ -96,9 +92,6 @@ public sealed partial class DevicesPage : Page
             MainHeaderActionCol.Width = GridLength.Auto;
             Grid.SetRow(MainHeaderActions, 0); Grid.SetColumn(MainHeaderActions, 1);
             MainHeaderActions.HorizontalAlignment = HorizontalAlignment.Right;
-
-            AlsBtnCol.Width = GridLength.Auto;
-            Grid.SetRow(AlsResumeBtn, 0); Grid.SetColumn(AlsResumeBtn, 2);
 
             CalHeaderActionCol.Width = GridLength.Auto;
             Grid.SetRow(CalHeaderActions, 0); Grid.SetColumn(CalHeaderActions, 1);
@@ -139,22 +132,6 @@ public sealed partial class DevicesPage : Page
         {
             _pendingCalibrateDeviceId = devId;
         }
-    }
-
-    private void LoadAlsUi()
-    {
-        _suppress = true;
-        var s = AppController.Current.Settings.AmbientSensor;
-        var eng = AppController.Current.Engine;
-        AlsEnableToggle.IsOn = s.Enabled;
-        AlsFileToggle.IsOn = s.WatchExternalLuxFile;
-        AlsExternalSlider.Value = s.ExternalLux;
-        AlsSmoothSlider.Value = s.SmoothingSeconds;
-        AlsResumeBtn.IsEnabled = eng.IsAlsManualOverridden;
-        AlsStatusText.Text = eng.HasHardwareLightSensor
-            ? $"Windows hardware light sensor detected · Latest: {(eng.LatestAmbientLux.HasValue ? $"{eng.LatestAmbientLux:0} lux" : "waiting")} · External file: {SettingsStore.ExternalLuxFilePath}"
-            : $"No built-in light sensor detected · Use manual lux or write JSON to {SettingsStore.ExternalLuxFilePath}";
-        _suppress = false;
     }
 
     private void RebuildDevicesList()
@@ -455,31 +432,6 @@ public sealed partial class DevicesPage : Page
 
     private static int SafeInt(NumberBox box, int fallback, int min, int max)
         => double.IsNaN(box.Value) || double.IsInfinity(box.Value) ? fallback : Math.Clamp((int)Math.Round(box.Value), min, max);
-
-    private void OnAlsToggled(object s, RoutedEventArgs e)
-    {
-        if (_suppress) return;
-        var als = AppController.Current.Settings.AmbientSensor;
-        als.Enabled = AlsEnableToggle.IsOn;
-        als.WatchExternalLuxFile = AlsFileToggle.IsOn;
-        als.UseExternalLux = !AppController.Current.Engine.HasHardwareLightSensor && !als.WatchExternalLuxFile;
-        AppController.Current.Engine.NotifySettingsMutated();
-    }
-
-    private void OnAlsSliderChanged(object s, RangeBaseValueChangedEventArgs e)
-    {
-        if (_suppress) return;
-        var als = AppController.Current.Settings.AmbientSensor;
-        als.ExternalLux = AlsExternalSlider.Value;
-        als.SmoothingSeconds = (int)AlsSmoothSlider.Value;
-        AppController.Current.Engine.NotifySettingsMutated();
-    }
-
-    private void OnAlsResumeClick(object s, RoutedEventArgs e)
-    {
-        AppController.Current.Engine.ResumeAmbientSensor();
-        LoadAlsUi();
-    }
 
     private async void OnRefreshUsbClick(object sender, RoutedEventArgs e)
     {

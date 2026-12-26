@@ -7,8 +7,11 @@ namespace LumenSync.App.Pages;
 
 public sealed partial class StudioPage : Page
 {
+    private const string AllLightsTag = "__ALL__";
     private StudioComposition _draft = new();
     private readonly Stack<StudioComposition> _undoStack = new();
+    private string _selectedTargetTag = AllLightsTag;
+    private bool _suppressTargetChange;
     private bool _isCompact;
 
     public StudioPage()
@@ -17,8 +20,22 @@ public sealed partial class StudioPage : Page
         Loaded += (_, _) =>
         {
             ApplyResponsiveLayout();
-            LoadFromActiveDevice();
+            PopulateTargetCombo();
+            LoadDraftForCurrentTarget();
         };
+    }
+
+    protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e.Parameter is string targetDeviceId && !string.IsNullOrWhiteSpace(targetDeviceId))
+        {
+            _selectedTargetTag = targetDeviceId;
+        }
+        else
+        {
+            _selectedTargetTag = AllLightsTag;
+        }
     }
 
     private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
@@ -50,16 +67,57 @@ public sealed partial class StudioPage : Page
         }
     }
 
-    private void LoadFromActiveDevice()
+    private void PopulateTargetCombo()
     {
-        StudioTargetCombo.Items.Clear();
-        StudioTargetCombo.Items.Add(new ComboBoxItem { Content = "Target: All Lights", Tag = "__ALL__" });
-        foreach (var d in AppController.Current.Settings.Devices)
-            StudioTargetCombo.Items.Add(new ComboBoxItem { Content = $"Target: {d.Name}", Tag = d.Id });
-        StudioTargetCombo.SelectedIndex = 0;
+        _suppressTargetChange = true;
+        try
+        {
+            StudioTargetCombo.Items.Clear();
+            StudioTargetCombo.Items.Add(new ComboBoxItem { Content = "Target: All Lights", Tag = AllLightsTag });
+            int selectedIdx = 0;
+            var devices = AppController.Current.Settings.Devices;
+            for (int i = 0; i < devices.Count; i++)
+            {
+                var d = devices[i];
+                StudioTargetCombo.Items.Add(new ComboBoxItem { Content = $"Target: {d.Name}", Tag = d.Id });
+                if (d.Id == _selectedTargetTag) selectedIdx = i + 1;
+            }
+            if (selectedIdx == 0 && _selectedTargetTag != AllLightsTag)
+            {
+                _selectedTargetTag = AllLightsTag;
+            }
+            StudioTargetCombo.SelectedIndex = selectedIdx;
+        }
+        finally
+        {
+            _suppressTargetChange = false;
+        }
+    }
 
-        var dev = AppController.Current.Settings.Devices.FirstOrDefault();
-        _draft = dev?.Tuning.Studio.Clone() ?? new StudioComposition();
+    private void OnTargetSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressTargetChange) return;
+        if ((StudioTargetCombo.SelectedItem as ComboBoxItem)?.Tag is string tag)
+        {
+            _selectedTargetTag = tag;
+            LoadDraftForCurrentTarget();
+        }
+    }
+
+    private void LoadDraftForCurrentTarget()
+    {
+        LightDeviceConfig? dev = _selectedTargetTag == AllLightsTag
+            ? AppController.Current.Settings.Devices.FirstOrDefault()
+            : AppController.Current.Settings.Devices.FirstOrDefault(d => d.Id == _selectedTargetTag);
+
+        StudioComposition? source = dev?.Tuning.Studio;
+        if (dev?.SyncGroupId is string gid)
+        {
+            var grp = AppController.Current.Settings.SyncGroups.FirstOrDefault(g => g.Id == gid);
+            if (grp is not null) source = grp.Tuning.Studio;
+        }
+
+        _draft = source?.Clone() ?? new StudioComposition();
         _undoStack.Clear();
         RebuildUi();
     }
@@ -294,20 +352,33 @@ public sealed partial class StudioPage : Page
         if (Frame?.CanGoBack == true) Frame.GoBack();
     }
 
-    private void OnCancelClick(object sender, RoutedEventArgs e) => LoadFromActiveDevice();
+    private void OnCancelClick(object sender, RoutedEventArgs e) => LoadDraftForCurrentTarget();
 
     private void OnApplyClick(object sender, RoutedEventArgs e)
     {
-        string targetTag = (StudioTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "__ALL__";
-        IEnumerable<LightDeviceConfig> targets = targetTag == "__ALL__"
+        string targetTag = (StudioTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? _selectedTargetTag;
+        _selectedTargetTag = targetTag;
+
+        IEnumerable<LightDeviceConfig> targets = targetTag == AllLightsTag
             ? AppController.Current.Settings.Devices
             : AppController.Current.Settings.Devices.Where(d => d.Id == targetTag);
 
+        var updatedGroupIds = new HashSet<string>();
         foreach (var d in targets)
         {
             d.Tuning.Studio = _draft.Clone();
             d.Mode = LightingMode.Studio;
             d.PowerOn = true;
+            if (d.SyncGroupId is string gid && updatedGroupIds.Add(gid))
+            {
+                var grp = AppController.Current.Settings.SyncGroups.FirstOrDefault(g => g.Id == gid);
+                if (grp is not null)
+                {
+                    grp.Tuning.Studio = _draft.Clone();
+                    grp.Mode = LightingMode.Studio;
+                    grp.PowerOn = true;
+                }
+            }
         }
         AppController.Current.Engine.NotifySettingsMutated();
     }

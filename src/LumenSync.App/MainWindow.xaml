@@ -60,10 +60,6 @@
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
 
-            <NavigationView.PaneFooter>
-                <TextBlock Text="v1.0.0" Margin="18,4,0,10" Style="{StaticResource MutedCaptionStyle}" />
-            </NavigationView.PaneFooter>
-
             <!-- Main Content Column -->
             <Grid>
                 <Grid.RowDefinitions>
@@ -93,9 +89,14 @@
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                             <StackPanel x:Name="HeaderBrightContainer" Width="138" VerticalAlignment="Center" Spacing="0">
-                                <Grid>
-                                    <TextBlock Text="Brightness" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <TextBlock x:Name="HeaderBrightnessPct" Text="80%" FontSize="11" HorizontalAlignment="Right"
+                                <Grid ColumnSpacing="4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="36" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Brightness" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="HeaderBrightnessPct" Grid.Column="1" Text="80%" FontSize="11"
+                                               TextAlignment="Right" Typography.NumeralAlignment="Tabular"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Grid>
                                 <Slider x:Name="HeaderBrightnessSlider" Minimum="0" Maximum="100" Value="80"
@@ -154,7 +155,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="FooterSummaryText" Text="Disconnected · Efficiency Mode" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" Style="{StaticResource MutedCaptionStyle}" />
+                                   Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" Style="{StaticResource MutedCaptionStyle}" />
 
                         <Button x:Name="ConnectionDetailsBtn" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
                                 Background="Transparent" BorderThickness="0" Padding="8,2" Height="26">

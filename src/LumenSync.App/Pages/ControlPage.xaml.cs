@@ -16,6 +16,24 @@ namespace LumenSync.App.Pages;
 
 public sealed partial class ControlPage : Page
 {
+    private sealed record EffectCardSpec(BuiltInEffectKind Kind, string Label, string[] GradientHex);
+
+    private static readonly EffectCardSpec[] EffectCards =
+    {
+        new(BuiltInEffectKind.ColorFlow, "Flow", new[] { "#EF4444", "#22C55E", "#3B82F6" }),
+        new(BuiltInEffectKind.Aurora, "Aurora", new[] { "#14B8A6", "#6366F1", "#EC4899" }),
+        new(BuiltInEffectKind.Breathe, "Breathe", new[] { "#38BDF8", "#818CF8" }),
+        new(BuiltInEffectKind.Comet, "Comet", new[] { "#1E293B", "#38BDF8", "#FFFFFF" }),
+        new(BuiltInEffectKind.Ember, "Ember", new[] { "#7C2D12", "#EA580C", "#FDBA74" }),
+        new(BuiltInEffectKind.RainbowWave, "Rainbow", new[] { "#EF4444", "#F59E0B", "#22C55E", "#3B82F6", "#A855F7" }),
+        new(BuiltInEffectKind.OceanWave, "Ocean", new[] { "#0C4A6E", "#0EA5E9", "#A5F3FC" }),
+        new(BuiltInEffectKind.CyberPulse, "Cyber", new[] { "#EC4899", "#6366F1", "#06B6D4" }),
+        new(BuiltInEffectKind.Twinkle, "Twinkle", new[] { "#1E1B4B", "#818CF8", "#FFFFFF" }),
+        new(BuiltInEffectKind.Plasma, "Plasma", new[] { "#9333EA", "#EC4899", "#F59E0B" }),
+        new(BuiltInEffectKind.MeteorShower, "Meteors", new[] { "#0F172A", "#6366F1", "#E0F2FE" }),
+        new(BuiltInEffectKind.Candlelight, "Candle", new[] { "#9A3412", "#F97316", "#FDE68A" })
+    };
+
     private bool _suppressEvents = true;
     private bool _isCompactStacked;
     private bool _isEditingColorPicker;
@@ -27,11 +45,14 @@ public sealed partial class ControlPage : Page
     private string _previewLayoutKey = string.Empty;
     private SolidColorBrush[] _perimeterBrushes = Array.Empty<SolidColorBrush>();
     private SolidColorBrush[] _linearBarBrushes = Array.Empty<SolidColorBrush>();
+    private readonly Dictionary<BuiltInEffectKind, Button> _effectCardButtons = new();
     private readonly SolidColorBrush _colorHexSwatchBrush = new(Color.FromArgb(255, 255, 184, 108));
     private readonly SolidColorBrush _previewDotConnectedBrush = new(ColorHelper.FromArgb(255, 34, 197, 94));
     private readonly SolidColorBrush _previewDotDisconnectedBrush = new(ColorHelper.FromArgb(255, 100, 116, 139));
     private List<DisplayInfo> _displays = new();
     private List<WindowInfo> _windows = new();
+
+    private static readonly string[] QuickSwatches = { "#FFB46A", "#F5F3EE", "#38BDF8", "#6366F1", "#EC4899", "#22C55E", "#F97316", "#EF4444" };
 
     public void PlayDeviceSwitchAnimation()
     {
@@ -61,7 +82,7 @@ public sealed partial class ControlPage : Page
             }
             else
             {
-                InspectorCol.Width = new GridLength(304);
+                InspectorCol.Width = new GridLength(312);
                 PrimaryRow.Height = new GridLength(1, GridUnitType.Star);
                 Grid.SetRow(InspectorBorder, 0);
                 Grid.SetColumn(InspectorBorder, 1);
@@ -73,9 +94,9 @@ public sealed partial class ControlPage : Page
                 InspectorScroll.VerticalScrollMode = ScrollMode.Enabled;
                 InspectorScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             }
+            BuildEffectCardsGrid();
         }
 
-        // Stack mode header actions cleanly on narrow widths so Save Scene never collides with subtitle
         if (w < 540)
         {
             Grid.SetRow(ModeActionButtons, 1);
@@ -89,7 +110,6 @@ public sealed partial class ControlPage : Page
             ModeActionButtons.HorizontalAlignment = HorizontalAlignment.Right;
         }
 
-        // Collapse 5-pill mode labels to icons only on very compact widths
         Visibility lblVis = (stacked ? w < 490 : w < 900) ? Visibility.Collapsed : Visibility.Visible;
         ModeLblColor.Visibility = lblVis;
         ModeLblScreen.Visibility = lblVis;
@@ -97,8 +117,6 @@ public sealed partial class ControlPage : Page
         ModeLblBlend.Visibility = lblVis;
         ModeLblEffects.Visibility = lblVis;
     }
-
-    private static readonly string[] QuickSwatches = { "#FFB46A", "#F5F3EE", "#38BDF8", "#6366F1", "#EC4899", "#22C55E", "#F97316", "#EF4444" };
 
     public ControlPage()
     {
@@ -109,12 +127,93 @@ public sealed partial class ControlPage : Page
             BleHardwareEffectCombo.Items.Add(new ComboBoxItem { Content = $"{fx.Name} ({fx.Category})", Tag = fx.Id });
         }
 
+        foreach (var spec in EffectCards)
+        {
+            MusicReactiveEffectCombo.Items.Add(new ComboBoxItem { Content = spec.Label, Tag = spec.Kind.ToString() });
+        }
+
+        BuildEffectCardsGrid();
         BuildQuickSwatches();
         ColorHexSwatch.Background = _colorHexSwatchBrush;
         MainColorPicker.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnColorPickerUserInteraction), true);
         MainColorPicker.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnColorPickerUserInteraction), true);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    private void BuildEffectCardsGrid()
+    {
+        EffectCardsGrid.Children.Clear();
+        EffectCardsGrid.ColumnDefinitions.Clear();
+        EffectCardsGrid.RowDefinitions.Clear();
+        _effectCardButtons.Clear();
+
+        int cols = _isCompactStacked ? 3 : 4;
+        for (int c = 0; c < cols; c++)
+            EffectCardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        int rows = (EffectCards.Length + cols - 1) / cols;
+        for (int r = 0; r < rows; r++)
+            EffectCardsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (int i = 0; i < EffectCards.Length; i++)
+        {
+            var spec = EffectCards[i];
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new global::Windows.Foundation.Point(0, 0.5),
+                EndPoint = new global::Windows.Foundation.Point(1, 0.5)
+            };
+            for (int g = 0; g < spec.GradientHex.Length; g++)
+            {
+                if (RgbColor.TryParseHex(spec.GradientHex[g], out var rc))
+                {
+                    double offset = spec.GradientHex.Length == 1 ? 0 : (double)g / (spec.GradientHex.Length - 1);
+                    brush.GradientStops.Add(new GradientStop { Color = Color.FromArgb(255, rc.R, rc.G, rc.B), Offset = offset });
+                }
+            }
+
+            var bar = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = brush };
+            var lbl = new TextBlock { Text = spec.Label, FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center };
+            var sp = new StackPanel { Spacing = 6 };
+            sp.Children.Add(bar);
+            sp.Children.Add(lbl);
+
+            var btn = new Button
+            {
+                Tag = spec.Kind.ToString(),
+                Content = sp,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(8, 10, 8, 10),
+                CornerRadius = new CornerRadius(8)
+            };
+            btn.Click += OnEffectCardClick;
+            Grid.SetRow(btn, i / cols);
+            Grid.SetColumn(btn, i % cols);
+            EffectCardsGrid.Children.Add(btn);
+            _effectCardButtons[spec.Kind] = btn;
+        }
+
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is not null) UpdateEffectCardHighlight(tuning.Effects.Effect);
+    }
+
+    private void UpdateEffectCardHighlight(BuiltInEffectKind activeEffect)
+    {
+        var accentBrush = Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out object b) ? b as Brush : null;
+        foreach (var (kind, btn) in _effectCardButtons)
+        {
+            if (kind == activeEffect && accentBrush is not null)
+            {
+                btn.BorderBrush = accentBrush;
+                btn.BorderThickness = new Thickness(2);
+            }
+            else
+            {
+                btn.ClearValue(Control.BorderBrushProperty);
+                btn.ClearValue(Control.BorderThicknessProperty);
+            }
+        }
     }
 
     private void OnColorPickerUserInteraction(object sender, RoutedEventArgs e)
@@ -153,10 +252,22 @@ public sealed partial class ControlPage : Page
         if (snap is not null) RenderPreview(snap);
 
         if (AppController.Current.Engine.IsRecordingSequence)
-            RecordStatusText.Text = $"Recording: {AppController.Current.Engine.RecordingElapsedSeconds:0.0}s / 60.0s";
+        {
+            RecordLiveRow.Visibility = Visibility.Visible;
+            RecordStatusText.Visibility = Visibility.Collapsed;
+            RecordElapsedText.Text = $"{AppController.Current.Engine.RecordingElapsedSeconds:0.0}s";
+        }
+        else if (RecordLiveRow.Visibility == Visibility.Visible)
+        {
+            RecordLiveRow.Visibility = Visibility.Collapsed;
+            RecordStatusText.Visibility = Visibility.Visible;
+        }
 
-        if (PcLoadLiveText is not null && InspPcLoad.Visibility == Visibility.Visible)
-            PcLoadLiveText.Text = $"CPU {AppController.Current.Engine.LastCpuPercent:0}% · RAM {AppController.Current.Engine.LastRamPercent:0}%";
+        if (InspPcLoad.Visibility == Visibility.Visible)
+        {
+            PcCpuPctText.Text = $"{AppController.Current.Engine.LastCpuPercent:0}%";
+            PcRamPctText.Text = $"{AppController.Current.Engine.LastRamPercent:0}%";
+        }
     });
 
     private ModeTuningSet? GetActiveTuning(out LightDeviceConfig? dev, out SyncGroupConfig? grp)
@@ -199,7 +310,7 @@ public sealed partial class ControlPage : Page
         try
         {
             RebuildFavoritesStrip();
-            RebuildEffectPalettes();
+            RebuildPaletteCombos();
 
             var tuning = GetActiveTuning(out var dev, out var grp);
             if (dev is null || tuning is null)
@@ -242,6 +353,7 @@ public sealed partial class ControlPage : Page
             }
             WhiteTempToggle.IsOn = tuning.Color.UseWhiteTemperature;
             KelvinSlider.Value = tuning.Color.Kelvin;
+            KelvinValText.Text = $"{tuning.Color.Kelvin}K";
             BiasGainR.Value = tuning.Color.BiasGainR;
             BiasGainG.Value = tuning.Color.BiasGainG;
             BiasGainB.Value = tuning.Color.BiasGainB;
@@ -259,6 +371,7 @@ public sealed partial class ControlPage : Page
             ScreenSmoothSlider.Value = tuning.Screen.Smoothing;
             BlackBarToggle.IsOn = tuning.Screen.BlackBarDetection;
             ScreenFpsSlider.Value = tuning.Screen.TargetFps;
+            ScreenFpsValText.Text = $"{tuning.Screen.TargetFps} FPS";
             ScreenSaturationSlider.Value = tuning.Screen.Saturation;
             ScreenGammaSlider.Value = tuning.Screen.Gamma;
             CropLeftSlider.Value = tuning.Screen.CropLeft;
@@ -270,6 +383,14 @@ public sealed partial class ControlPage : Page
             // Music
             SelectComboByTag(AudioSourceCombo, tuning.Music.AudioSource.ToString());
             SelectComboByTag(MusicStyleCombo, tuning.Music.Style.ToString());
+            SelectComboByTag(MusicColorSourceCombo, tuning.Music.ColorSource.ToString());
+            SelectComboByTag(MusicReactiveEffectCombo, tuning.Music.ReactiveEffect.ToString());
+            if (!string.IsNullOrWhiteSpace(tuning.Music.PaletteId))
+                SelectComboByTag(MusicPaletteCombo, tuning.Music.PaletteId);
+            UpdateMusicColorSourcePanels(tuning.Music.ColorSource);
+            ApplySwatchVisual(MusicPrimarySwatchBtn, MusicPrimaryHexBox, tuning.Music.PrimaryHex);
+            ApplySwatchVisual(MusicSecondarySwatchBtn, MusicSecondaryHexBox, tuning.Music.SecondaryHex);
+            ApplySwatchVisual(MusicAccentSwatchBtn, MusicAccentHexBox, tuning.Music.BeatAccentHex);
             MusicBeatSlider.Value = tuning.Music.BeatResponse;
             MusicGainSlider.Value = tuning.Music.Gain;
             MusicGateSlider.Value = tuning.Music.NoiseGate;
@@ -277,10 +398,13 @@ public sealed partial class ControlPage : Page
 
             // Blend
             BlendWeightSlider.Value = tuning.Blend.ScreenWeight;
+            BlendWeightValText.Text = $"{(int)Math.Round(tuning.Blend.ScreenWeight * 100)}%";
             BlendAudioDepthSlider.Value = tuning.Blend.AudioBrightnessDepth;
+            BlendAudioValText.Text = $"{(int)Math.Round(tuning.Blend.AudioBrightnessDepth * 100)}%";
             BlendFallbackToggle.IsOn = tuning.Blend.KeepRunningIfOneSourceFails;
 
             // Effects
+            UpdateEffectCardHighlight(tuning.Effects.Effect);
             if (!string.IsNullOrWhiteSpace(tuning.Effects.PaletteId))
             {
                 SelectComboByTag(EffectPaletteCombo, tuning.Effects.PaletteId);
@@ -290,8 +414,39 @@ public sealed partial class ControlPage : Page
             EffectScaleSlider.Value = tuning.Effects.Scale;
             SelectComboByTag(EffectDirCombo, tuning.Effects.Reverse ? "Reverse" : "Forward");
 
+            // Gradient
+            if (!string.IsNullOrWhiteSpace(tuning.Gradient.PaletteId))
+                SelectComboByTag(GradientPaletteCombo, tuning.Gradient.PaletteId);
+            GradientOffsetSlider.Value = tuning.Gradient.Offset;
+            GradientOffsetValText.Text = $"{(int)Math.Round(tuning.Gradient.Offset * 100)}%";
+            GradientReverseToggle.IsOn = tuning.Gradient.Reverse;
+            GradientWrapToggle.IsOn = tuning.Gradient.SmoothWrap;
+
+            // DualZone
+            ApplySwatchVisual(DualZonePrimarySwatchBtn, DualZonePrimaryHexBox, tuning.DualZone.PrimaryHex);
+            ApplySwatchVisual(DualZoneSecondarySwatchBtn, DualZoneSecondaryHexBox, tuning.DualZone.SecondaryHex);
+            SelectComboByTag(DualZoneLayoutCombo, tuning.DualZone.TopVsSidesLayout ? "TopSides" : "LeftRight");
+            DualZoneSplitSlider.Value = tuning.DualZone.SplitPosition;
+            DualZoneSplitValText.Text = $"{(int)Math.Round(tuning.DualZone.SplitPosition * 100)}%";
+            DualZoneFeatherSlider.Value = tuning.DualZone.Feather;
+            DualZoneFeatherValText.Text = $"{(int)Math.Round(tuning.DualZone.Feather * 100)}%";
+
+            // Reading Light
+            ReadingKelvinSlider.Value = tuning.ReadingLight.Kelvin;
+            ReadingKelvinValText.Text = $"{tuning.ReadingLight.Kelvin}K";
+            ReadingFocusSlider.Value = tuning.ReadingLight.CenterFocusBoost;
+            ReadingFocusValText.Text = $"{(int)Math.Round(tuning.ReadingLight.CenterFocusBoost * 100)}%";
+            ReadingWarmEdgeToggle.IsOn = tuning.ReadingLight.WarmEdgeSoftening;
+
+            // Nightlight
+            NightlightBrightSlider.Value = tuning.Nightlight.BrightnessPercent;
+            NightlightBrightValText.Text = $"{tuning.Nightlight.BrightnessPercent}%";
+            SelectComboByTag(NightlightFadeCombo, tuning.Nightlight.SleepFadeMinutes.ToString());
+            NightlightPulseToggle.IsOn = tuning.Nightlight.GentlePulse;
+
             // BLE Hardware FX
             BleHardwareSpeedSlider.Value = tuning.BleHardware.Speed;
+            BleFxSpeedValText.Text = $"{tuning.BleHardware.Speed}%";
             foreach (ComboBoxItem item in BleHardwareEffectCombo.Items)
             {
                 if (item.Tag is byte b && b == tuning.BleHardware.EffectId) { BleHardwareEffectCombo.SelectedItem = item; break; }
@@ -306,7 +461,9 @@ public sealed partial class ControlPage : Page
             ReplayLoopToggle.IsOn = tuning.Replay.Loop;
             ReplayRemapToggle.IsOn = tuning.Replay.RemapToCurrentStrip;
             CircDayKelvin.Value = tuning.Circadian.DayKelvin;
+            CircDayValText.Text = $"{tuning.Circadian.DayKelvin}K";
             CircNightKelvin.Value = tuning.Circadian.NightKelvin;
+            CircNightValText.Text = $"{tuning.Circadian.NightKelvin}K";
             CircDayBright.Value = tuning.Circadian.DayBrightness;
             CircNightBright.Value = tuning.Circadian.NightBrightness;
             PcLoadMemToggle.IsOn = tuning.PcLoad.IncludeMemoryLoad;
@@ -321,6 +478,24 @@ public sealed partial class ControlPage : Page
         }
     }
 
+    private void UpdateMusicColorSourcePanels(MusicColorSource source)
+    {
+        MusicCustomColorsPanel.Visibility = source == MusicColorSource.CustomColors ? Visibility.Visible : Visibility.Collapsed;
+        MusicReactiveEffectCombo.Visibility = source == MusicColorSource.BuiltInEffect ? Visibility.Visible : Visibility.Collapsed;
+        MusicPaletteCombo.Visibility = source is MusicColorSource.Palette or MusicColorSource.BuiltInEffect ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static void ApplySwatchVisual(Button swatchBtn, TextBox hexBox, string hex)
+    {
+        if (RgbColor.TryParseHex(hex, out var c))
+        {
+            swatchBtn.Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B));
+            string norm = c.ToHex();
+            if (hexBox.FocusState == FocusState.Unfocused && hexBox.Text != norm)
+                hexBox.Text = norm;
+        }
+    }
+
     private void UpdateModeHeadersAndVisibility(LightingMode mode, ModeTuningSet tuning)
     {
         ModeBtnColor.IsChecked = mode == LightingMode.Color;
@@ -329,13 +504,70 @@ public sealed partial class ControlPage : Page
         ModeBtnBlend.IsChecked = mode == LightingMode.Blend;
         ModeBtnEffects.IsChecked = mode == LightingMode.Effects;
 
+        // Visual cue on More button AND checkmarks inside More flyout!
+        MoreItemGradient.IsChecked = mode == LightingMode.Gradient;
+        MoreItemDualZone.IsChecked = mode == LightingMode.DualZone;
+        MoreItemReading.IsChecked = mode == LightingMode.ReadingLight;
+        MoreItemNightlight.IsChecked = mode == LightingMode.Nightlight;
+        MoreItemStudio.IsChecked = mode == LightingMode.Studio;
+        MoreItemReplay.IsChecked = mode == LightingMode.Replay;
+        MoreItemBleFx.IsChecked = mode == LightingMode.BleHardwareEffect;
+        MoreItemCircadian.IsChecked = mode == LightingMode.Circadian;
+        MoreItemPcLoad.IsChecked = mode == LightingMode.PcLoad;
+
+        bool isMoreMode = mode is LightingMode.Gradient or LightingMode.DualZone or LightingMode.ReadingLight
+            or LightingMode.Nightlight or LightingMode.Studio or LightingMode.Replay
+            or LightingMode.BleHardwareEffect or LightingMode.Circadian or LightingMode.PcLoad;
+
+        if (isMoreMode)
+        {
+            MoreBtnLabel.Text = mode switch
+            {
+                LightingMode.Gradient => "Gradient",
+                LightingMode.DualZone => "Dual-Tone",
+                LightingMode.ReadingLight => "Reading",
+                LightingMode.Nightlight => "Nightlight",
+                LightingMode.Studio => "Studio",
+                LightingMode.Replay => "Replay",
+                LightingMode.BleHardwareEffect => "Hardware FX",
+                LightingMode.Circadian => "Circadian",
+                LightingMode.PcLoad => "PC Load",
+                _ => "More"
+            };
+            MoreActiveDot.Visibility = Visibility.Visible;
+            if (Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out object accObj) && accObj is Brush accBrush)
+            {
+                MoreModeDropDownBtn.Background = accBrush;
+                MoreModeDropDownBtn.BorderBrush = accBrush;
+            }
+            if (Application.Current.Resources.TryGetValue("TextOnAccentFillColorPrimaryBrush", out object fgObj) && fgObj is Brush fgBrush)
+            {
+                MoreModeDropDownBtn.Foreground = fgBrush;
+                MoreActiveDot.Fill = fgBrush;
+            }
+        }
+        else
+        {
+            MoreBtnLabel.Text = "More";
+            MoreActiveDot.Visibility = Visibility.Collapsed;
+            MoreModeDropDownBtn.ClearValue(Control.BackgroundProperty);
+            MoreModeDropDownBtn.ClearValue(Control.BorderBrushProperty);
+            MoreModeDropDownBtn.ClearValue(Control.ForegroundProperty);
+        }
+
+        string effectLabel = EffectCards.FirstOrDefault(e => e.Kind == tuning.Effects.Effect)?.Label ?? tuning.Effects.Effect.ToString();
+
         (string headline, string sub, string inspTitle) = mode switch
         {
             LightingMode.Color => ("Color", "Solid color and calibrated bias lighting", "Color settings"),
             LightingMode.Screen => ("Screen Sync", "Mirrors your display edges in real time", "Screen settings"),
             LightingMode.Music => ("Music Reactive", "Real-time WASAPI FFT audio visualization", "Music settings"),
-            LightingMode.Blend => ("Blend", "Screen colors modulated by audio brightness", "Blend settings"),
-            LightingMode.Effects => (tuning.Effects.Effect.ToString(), "Animated pattern", "Effect settings"),
+            LightingMode.Blend => ("Blend", "Screen colors blended with audio brightness & beats", "Blend settings"),
+            LightingMode.Effects => (effectLabel, "Animated pattern", "Effect settings"),
+            LightingMode.Gradient => ("Static Gradient", "Smooth multi-color palette mapped statically along your strip", "Gradient settings"),
+            LightingMode.DualZone => ("Split / Dual-Tone", "Two independent colors with soft edge blending", "Dual-Tone settings"),
+            LightingMode.ReadingLight => ("Focus & Reading Light", "Eye-comfort calibrated white bias lighting", "Reading settings"),
+            LightingMode.Nightlight => ("Nightlight", "Low-glare warm amber glow with optional sleep fade-out", "Nightlight settings"),
             LightingMode.Studio => ("Studio Composition", "Layered effects & addressable zones", "Studio settings"),
             LightingMode.Replay => ("RGB Replay", "Offline recorded LED sequence playback", "Replay settings"),
             LightingMode.BleHardwareEffect => ("ELK Hardware FX", "Onboard Bluetooth controller pattern (0% CPU)", "Hardware pattern"),
@@ -358,6 +590,10 @@ public sealed partial class ControlPage : Page
         InspMusic.Visibility = mode == LightingMode.Music ? Visibility.Visible : Visibility.Collapsed;
         InspBlend.Visibility = mode == LightingMode.Blend ? Visibility.Visible : Visibility.Collapsed;
         InspEffects.Visibility = mode == LightingMode.Effects ? Visibility.Visible : Visibility.Collapsed;
+        InspGradient.Visibility = mode == LightingMode.Gradient ? Visibility.Visible : Visibility.Collapsed;
+        InspDualZone.Visibility = mode == LightingMode.DualZone ? Visibility.Visible : Visibility.Collapsed;
+        InspReading.Visibility = mode == LightingMode.ReadingLight ? Visibility.Visible : Visibility.Collapsed;
+        InspNightlight.Visibility = mode == LightingMode.Nightlight ? Visibility.Visible : Visibility.Collapsed;
         InspBleFx.Visibility = mode == LightingMode.BleHardwareEffect ? Visibility.Visible : Visibility.Collapsed;
         InspReplay.Visibility = mode == LightingMode.Replay ? Visibility.Visible : Visibility.Collapsed;
         InspCircadian.Visibility = mode == LightingMode.Circadian ? Visibility.Visible : Visibility.Collapsed;
@@ -374,6 +610,10 @@ public sealed partial class ControlPage : Page
                 LightingMode.Music => InspMusic,
                 LightingMode.Blend => InspBlend,
                 LightingMode.Effects => InspEffects,
+                LightingMode.Gradient => InspGradient,
+                LightingMode.DualZone => InspDualZone,
+                LightingMode.ReadingLight => InspReading,
+                LightingMode.Nightlight => InspNightlight,
                 LightingMode.BleHardwareEffect => InspBleFx,
                 LightingMode.Replay => InspReplay,
                 LightingMode.Circadian => InspCircadian,
@@ -394,7 +634,9 @@ public sealed partial class ControlPage : Page
         PreviewPerimeterCanvas.Children.Clear();
         LinearLedStrip.Children.Clear();
         PreviewCenterTitle.Text = "Not connected";
-        PreviewCenterSub.Text = "Efficiency Mode active";
+        PreviewCenterDevice.Text = "Efficiency Mode active";
+        PreviewCenterSep.Visibility = Visibility.Collapsed;
+        PreviewCenterFps.Visibility = Visibility.Collapsed;
         LedRangeCaption.Text = "LED 01 → 65";
     }
 
@@ -404,13 +646,30 @@ public sealed partial class ControlPage : Page
             ? _previewDotConnectedBrush
             : _previewDotDisconnectedBrush;
         PreviewCenterTitle.Text = snap.Mode.ToString();
-        PreviewCenterSub.Text = snap.Status == ConnectionStatus.Connected
-            ? (snap.PowerOn ? $"{snap.Name} · {(snap.FramesPerSecond > 0.5 ? $"{snap.FramesPerSecond:0} FPS" : "Static")}" : "Stopped")
-            : "No output";
+
+        if (snap.Status != ConnectionStatus.Connected)
+        {
+            PreviewCenterDevice.Text = "No output";
+            PreviewCenterSep.Visibility = Visibility.Collapsed;
+            PreviewCenterFps.Visibility = Visibility.Collapsed;
+        }
+        else if (!snap.PowerOn)
+        {
+            PreviewCenterDevice.Text = "Stopped";
+            PreviewCenterSep.Visibility = Visibility.Collapsed;
+            PreviewCenterFps.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PreviewCenterDevice.Text = snap.Name;
+            PreviewCenterSep.Visibility = Visibility.Visible;
+            PreviewCenterFps.Visibility = Visibility.Visible;
+            PreviewCenterFps.Text = snap.FramesPerSecond > 0.5 ? $"{snap.FramesPerSecond:0} FPS" : "Static";
+        }
 
         int ledCount = Math.Clamp(snap.LedCount, 1, 127);
         LedRangeCaption.Text = snap.Transport == DeviceTransport.RobobloqUsb
-            ? $"LED 01 → {ledCount} · {(int)snap.Sides} sides"
+            ? $"LED 01 → {ledCount:D2} · {(int)snap.Sides} sides"
             : "ELK-BLEDOM Single Zone";
 
         var colors = snap.CurrentPreviewColors;
@@ -542,7 +801,6 @@ public sealed partial class ControlPage : Page
             sp.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B)) });
             sp.Children.Add(new TextBlock { Text = sc.Name, FontSize = 12.5 });
             btn.Content = sp;
-            // Apply favorite scene ONLY to the currently selected light on this device page!
             btn.Click += (_, _) =>
             {
                 var dev = AppController.Current.GetSelectedDevice();
@@ -561,19 +819,29 @@ public sealed partial class ControlPage : Page
         }
     }
 
-    private void RebuildEffectPalettes()
+    private void RebuildPaletteCombos()
     {
         var pals = AppController.Current.Settings.Palettes;
-        string sig = string.Join("|", pals.Select(p => $"{p.Id}:{p.Name}"));
-        if (sig == _lastPaletteSignature || EffectPaletteCombo.IsDropDownOpen) return;
+        string sig = string.Join("|", pals.Select(p => $"{p.Id}:{p.Name}:{p.ColorsHex.Count}"));
+        if (sig == _lastPaletteSignature || EffectPaletteCombo.IsDropDownOpen || MusicPaletteCombo.IsDropDownOpen || GradientPaletteCombo.IsDropDownOpen)
+            return;
 
         _lastPaletteSignature = sig;
-        EffectPaletteCombo.Items.Clear();
+        FillPaletteCombo(EffectPaletteCombo, pals);
+        FillPaletteCombo(MusicPaletteCombo, pals);
+        FillPaletteCombo(GradientPaletteCombo, pals);
+    }
+
+    private static void FillPaletteCombo(ComboBox combo, List<ColorPalettePreset> pals)
+    {
+        string? prevTag = (combo.SelectedItem as ComboBoxItem)?.Tag as string;
+        combo.Items.Clear();
         foreach (var p in pals)
         {
-            EffectPaletteCombo.Items.Add(new ComboBoxItem { Content = p.Name, Tag = p.Id });
+            combo.Items.Add(new ComboBoxItem { Content = p.Name, Tag = p.Id });
         }
-        if (EffectPaletteCombo.Items.Count > 0) EffectPaletteCombo.SelectedIndex = 0;
+        if (prevTag is not null) SelectComboByTag(combo, prevTag);
+        if (combo.SelectedIndex < 0 && combo.Items.Count > 0) combo.SelectedIndex = 0;
     }
 
     private void ApplySolidHex(string hex)
@@ -638,6 +906,10 @@ public sealed partial class ControlPage : Page
     {
         var dev = AppController.Current.GetSelectedDevice();
         if (dev is null) return;
+        if (mode == LightingMode.Nightlight)
+        {
+            AppController.Current.Engine.ResetNightlightTimer(dev.Id);
+        }
         if (dev.SyncGroupId is not null)
         {
             var grp = AppController.Current.Settings.SyncGroups.FirstOrDefault(g => g.Id == dev.SyncGroupId);
@@ -656,14 +928,14 @@ public sealed partial class ControlPage : Page
     {
         if (sender is ToggleButton tb && tb.Tag is string tag && Enum.TryParse<LightingMode>(tag, out var mode))
         {
-            tb.IsChecked = true; // Behave like a segmented radio bar (never unchecks active mode)
+            tb.IsChecked = true;
             SetActiveMode(mode);
         }
     }
 
     private void OnExtraModeClick(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuFlyoutItem item && item.Tag is string tag && Enum.TryParse<LightingMode>(tag, out var mode))
+        if (sender is MenuFlyoutItemBase item && item.Tag is string tag && Enum.TryParse<LightingMode>(tag, out var mode))
             SetActiveMode(mode);
     }
 
@@ -696,7 +968,8 @@ public sealed partial class ControlPage : Page
 
     private void OnOpenStudioInlineClick(object sender, RoutedEventArgs e)
     {
-        AppController.Current.NavigateToSubPage(typeof(StudioPage), "Studio");
+        string? devId = AppController.Current.GetSelectedDevice()?.Id;
+        AppController.Current.NavigateToSubPage(typeof(StudioPage), "Studio", devId);
     }
 
     private void OnEffectCardClick(object sender, RoutedEventArgs e)
@@ -706,27 +979,83 @@ public sealed partial class ControlPage : Page
         if (sender is Button b && b.Tag is string tag && Enum.TryParse<BuiltInEffectKind>(tag, out var fx))
         {
             tuning.Effects.Effect = fx;
+            UpdateEffectCardHighlight(fx);
             AppController.Current.Engine.NotifySettingsMutated();
         }
     }
 
-    private void OnSaveSceneClick(object sender, RoutedEventArgs e)
+    private async void OnSaveSceneClick(object sender, RoutedEventArgs e)
     {
         var tuning = GetActiveTuning(out var dev, out var grp);
         if (dev is null || tuning is null) return;
+
+        var mode = grp?.Mode ?? dev.Mode;
+        var nameBox = new TextBox
+        {
+            Header = "Scene name",
+            Text = $"{mode} Scene {AppController.Current.Settings.Scenes.Count + 1}"
+        };
+        var descBox = new TextBox
+        {
+            Header = "Description (optional)",
+            PlaceholderText = "e.g., Warm evening focus"
+        };
+        var favCheck = new CheckBox
+        {
+            Content = "Pin to Favorite scenes",
+            IsChecked = AppController.Current.Settings.Scenes.Count(s => s.IsFavorite) < ScenePreset.MaxFavoriteScenes
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(nameBox);
+        panel.Children.Add(descBox);
+        panel.Children.Add(favCheck);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Save Current Scene",
+            Content = panel,
+            PrimaryButtonText = "Save Scene",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
         var copy = Core.Engine.SettingsStore.CloneTuning(tuning);
+        string previewHex = ResolvePreviewHex(mode, copy);
+        bool pinFav = favCheck.IsChecked == true &&
+            AppController.Current.Settings.Scenes.Count(s => s.IsFavorite) < ScenePreset.MaxFavoriteScenes;
+
         AppController.Current.Settings.Scenes.Add(new ScenePreset
         {
-            Name = $"Scene {AppController.Current.Settings.Scenes.Count + 1}",
-            Mode = grp?.Mode ?? dev.Mode,
+            Name = string.IsNullOrWhiteSpace(nameBox.Text) ? $"Scene {AppController.Current.Settings.Scenes.Count + 1}" : nameBox.Text.Trim(),
+            Description = descBox.Text.Trim(),
+            Mode = mode,
             Brightness = dev.Brightness,
+            IsFavorite = pinFav,
             Tuning = copy,
-            PreviewHex = copy.Color.HexColor,
+            PreviewHex = previewHex,
             SortOrder = AppController.Current.Settings.Scenes.Count
         });
         AppController.Current.Engine.SaveSettings();
         RebuildFavoritesStrip();
     }
+
+    private static string ResolvePreviewHex(LightingMode mode, ModeTuningSet t) => mode switch
+    {
+        LightingMode.Music => t.Music.ColorSource == MusicColorSource.CustomColors
+            ? t.Music.PrimaryHex
+            : (t.Music.PaletteHex.FirstOrDefault() ?? t.Music.PrimaryHex),
+        LightingMode.Effects => t.Effects.PaletteHex.FirstOrDefault() ?? "#38BDF8",
+        LightingMode.Gradient => t.Gradient.PaletteHex.FirstOrDefault() ?? "#8B5CF6",
+        LightingMode.DualZone => t.DualZone.PrimaryHex,
+        LightingMode.ReadingLight => RgbColor.FromKelvin(t.ReadingLight.Kelvin).ToHex(),
+        LightingMode.Nightlight => t.Nightlight.HexColor,
+        LightingMode.Color => t.Color.UseWhiteTemperature ? RgbColor.FromKelvin(t.Color.Kelvin).ToHex() : t.Color.HexColor,
+        _ => t.Color.HexColor
+    };
 
     private void RefreshCaptureSources()
     {
@@ -787,7 +1116,6 @@ public sealed partial class ControlPage : Page
         if (_suppressEvents || InspColor.Visibility != Visibility.Visible) return;
         if (Environment.TickCount64 < _ignorePickerEventsUntilTick) return;
 
-        // Guard against deferred WinUI 3 ColorPicker.ColorChanged firing after page load or device switch
         var tuning = GetActiveTuning(out var dev, out var grp);
         if (dev is null || tuning is null) return;
         LightingMode activeMode = grp?.Mode ?? dev.Mode;
@@ -817,8 +1145,6 @@ public sealed partial class ControlPage : Page
 
     private void OnColorHexTextChanged(object sender, TextChangedEventArgs e)
     {
-        // WinUI 3 TextBox.TextChanged can fire asynchronously after programmatic assignment on load/device switch.
-        // Only apply edits that come from active user focus while the Color inspector is visible.
         if (_suppressEvents || InspColor.Visibility != Visibility.Visible || ColorHexInputBox.FocusState == FocusState.Unfocused)
             return;
 
@@ -887,6 +1213,7 @@ public sealed partial class ControlPage : Page
 
     private void OnColorSliderChanged(object s, RangeBaseValueChangedEventArgs e)
     {
+        if (KelvinValText is not null) KelvinValText.Text = $"{(int)KelvinSlider.Value}K";
         if (_suppressEvents || InspColor.Visibility != Visibility.Visible) return;
         var tuning = GetActiveTuning(out _, out _);
         if (tuning is null) return;
@@ -934,6 +1261,7 @@ public sealed partial class ControlPage : Page
 
     private void OnScreenSliderChanged(object s, RangeBaseValueChangedEventArgs e)
     {
+        if (ScreenFpsValText is not null) ScreenFpsValText.Text = $"{(int)ScreenFpsSlider.Value} FPS";
         if (_suppressEvents || InspScreen.Visibility != Visibility.Visible) return;
         var tuning = GetActiveTuning(out _, out _);
         if (tuning is null) return;
@@ -972,6 +1300,117 @@ public sealed partial class ControlPage : Page
         AppController.Current.Engine.NotifySettingsMutated();
     }
 
+    private void OnMusicColorSourceChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || InspMusic.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        if ((MusicColorSourceCombo.SelectedItem as ComboBoxItem)?.Tag is string tag && Enum.TryParse<MusicColorSource>(tag, out var src))
+        {
+            tuning.Music.ColorSource = src;
+            UpdateMusicColorSourcePanels(src);
+            if (src is MusicColorSource.Palette or MusicColorSource.BuiltInEffect && tuning.Music.PaletteHex.Count == 0)
+            {
+                var firstPal = AppController.Current.Settings.Palettes.FirstOrDefault();
+                if (firstPal is not null)
+                {
+                    tuning.Music.PaletteId = firstPal.Id;
+                    tuning.Music.PaletteHex = new List<string>(firstPal.ColorsHex);
+                }
+            }
+            AppController.Current.Engine.NotifySettingsMutated();
+        }
+    }
+
+    private void OnMusicReactiveEffectChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || InspMusic.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        if ((MusicReactiveEffectCombo.SelectedItem as ComboBoxItem)?.Tag is string tag && Enum.TryParse<BuiltInEffectKind>(tag, out var fx))
+        {
+            tuning.Music.ReactiveEffect = fx;
+            AppController.Current.Engine.NotifySettingsMutated();
+        }
+    }
+
+    private void OnMusicPaletteChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || InspMusic.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        if ((MusicPaletteCombo.SelectedItem as ComboBoxItem)?.Tag is string id)
+        {
+            var pal = AppController.Current.Settings.Palettes.FirstOrDefault(p => p.Id == id);
+            if (pal is not null && pal.ColorsHex.Count > 0)
+            {
+                tuning.Music.PaletteId = id;
+                tuning.Music.PaletteHex = new List<string>(pal.ColorsHex);
+                AppController.Current.Engine.NotifySettingsMutated();
+            }
+        }
+    }
+
+    private void OnPickMusicColorClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string slot) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+
+        string currentHex = slot switch
+        {
+            "Secondary" => tuning.Music.SecondaryHex,
+            "Accent" => tuning.Music.BeatAccentHex,
+            _ => tuning.Music.PrimaryHex
+        };
+
+        ShowCompactColorPickerFlyout(btn, currentHex, newHex =>
+        {
+            if (slot == "Secondary")
+            {
+                tuning.Music.SecondaryHex = newHex;
+                ApplySwatchVisual(MusicSecondarySwatchBtn, MusicSecondaryHexBox, newHex);
+            }
+            else if (slot == "Accent")
+            {
+                tuning.Music.BeatAccentHex = newHex;
+                ApplySwatchVisual(MusicAccentSwatchBtn, MusicAccentHexBox, newHex);
+            }
+            else
+            {
+                tuning.Music.PrimaryHex = newHex;
+                ApplySwatchVisual(MusicPrimarySwatchBtn, MusicPrimaryHexBox, newHex);
+            }
+            AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
+        });
+    }
+
+    private void OnMusicHexLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || sender is not TextBox tb || tb.Tag is not string slot) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+
+        if (!RgbColor.TryParseHex(tb.Text, out var rgb)) return;
+        string norm = rgb.ToHex();
+        if (slot == "Secondary")
+        {
+            tuning.Music.SecondaryHex = norm;
+            ApplySwatchVisual(MusicSecondarySwatchBtn, MusicSecondaryHexBox, norm);
+        }
+        else if (slot == "Accent")
+        {
+            tuning.Music.BeatAccentHex = norm;
+            ApplySwatchVisual(MusicAccentSwatchBtn, MusicAccentHexBox, norm);
+        }
+        else
+        {
+            tuning.Music.PrimaryHex = norm;
+            ApplySwatchVisual(MusicPrimarySwatchBtn, MusicPrimaryHexBox, norm);
+        }
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
     private void OnMusicSliderChanged(object s, RangeBaseValueChangedEventArgs e)
     {
         if (_suppressEvents || InspMusic.Visibility != Visibility.Visible) return;
@@ -986,6 +1425,8 @@ public sealed partial class ControlPage : Page
 
     private void OnBlendSliderChanged(object s, RangeBaseValueChangedEventArgs e)
     {
+        if (BlendAudioValText is not null) BlendAudioValText.Text = $"{(int)Math.Round(BlendAudioDepthSlider.Value * 100)}%";
+        if (BlendWeightValText is not null) BlendWeightValText.Text = $"{(int)Math.Round(BlendWeightSlider.Value * 100)}%";
         if (_suppressEvents || InspBlend.Visibility != Visibility.Visible) return;
         var tuning = GetActiveTuning(out _, out _);
         if (tuning is null) return;
@@ -1040,6 +1481,176 @@ public sealed partial class ControlPage : Page
         AppController.Current.Engine.NotifySettingsMutated();
     }
 
+    private void OnGradientPaletteChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || InspGradient.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        if ((GradientPaletteCombo.SelectedItem as ComboBoxItem)?.Tag is string id)
+        {
+            var pal = AppController.Current.Settings.Palettes.FirstOrDefault(p => p.Id == id);
+            if (pal is not null && pal.ColorsHex.Count > 0)
+            {
+                tuning.Gradient.PaletteId = id;
+                tuning.Gradient.PaletteHex = new List<string>(pal.ColorsHex);
+                AppController.Current.Engine.NotifySettingsMutated();
+            }
+        }
+    }
+
+    private void OnGradientChanged(object s, RangeBaseValueChangedEventArgs e)
+    {
+        if (GradientOffsetValText is not null) GradientOffsetValText.Text = $"{(int)Math.Round(GradientOffsetSlider.Value * 100)}%";
+        if (_suppressEvents || InspGradient.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.Gradient.Offset = GradientOffsetSlider.Value;
+        AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
+    }
+
+    private void OnGradientToggled(object s, RoutedEventArgs e)
+    {
+        if (_suppressEvents || InspGradient.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.Gradient.Reverse = GradientReverseToggle.IsOn;
+        tuning.Gradient.SmoothWrap = GradientWrapToggle.IsOn;
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnPickDualZoneColorClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string slot) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+
+        string currentHex = slot == "Secondary" ? tuning.DualZone.SecondaryHex : tuning.DualZone.PrimaryHex;
+        ShowCompactColorPickerFlyout(btn, currentHex, newHex =>
+        {
+            if (slot == "Secondary")
+            {
+                tuning.DualZone.SecondaryHex = newHex;
+                ApplySwatchVisual(DualZoneSecondarySwatchBtn, DualZoneSecondaryHexBox, newHex);
+            }
+            else
+            {
+                tuning.DualZone.PrimaryHex = newHex;
+                ApplySwatchVisual(DualZonePrimarySwatchBtn, DualZonePrimaryHexBox, newHex);
+            }
+            AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
+        });
+    }
+
+    private void OnDualZoneHexLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents || sender is not TextBox tb || tb.Tag is not string slot) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null || !RgbColor.TryParseHex(tb.Text, out var rgb)) return;
+
+        string norm = rgb.ToHex();
+        if (slot == "Secondary")
+        {
+            tuning.DualZone.SecondaryHex = norm;
+            ApplySwatchVisual(DualZoneSecondarySwatchBtn, DualZoneSecondaryHexBox, norm);
+        }
+        else
+        {
+            tuning.DualZone.PrimaryHex = norm;
+            ApplySwatchVisual(DualZonePrimarySwatchBtn, DualZonePrimaryHexBox, norm);
+        }
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnDualZoneLayoutChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || InspDualZone.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.DualZone.TopVsSidesLayout = (DualZoneLayoutCombo.SelectedItem as ComboBoxItem)?.Tag as string == "TopSides";
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnDualZoneSliderChanged(object s, RangeBaseValueChangedEventArgs e)
+    {
+        if (DualZoneSplitValText is not null) DualZoneSplitValText.Text = $"{(int)Math.Round(DualZoneSplitSlider.Value * 100)}%";
+        if (DualZoneFeatherValText is not null) DualZoneFeatherValText.Text = $"{(int)Math.Round(DualZoneFeatherSlider.Value * 100)}%";
+        if (_suppressEvents || InspDualZone.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.DualZone.SplitPosition = DualZoneSplitSlider.Value;
+        tuning.DualZone.Feather = DualZoneFeatherSlider.Value;
+        AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
+    }
+
+    private void OnReadingPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string kStr && int.TryParse(kStr, out int k))
+        {
+            ReadingKelvinSlider.Value = k;
+        }
+    }
+
+    private void OnReadingSliderChanged(object s, RangeBaseValueChangedEventArgs e)
+    {
+        if (ReadingKelvinValText is not null) ReadingKelvinValText.Text = $"{(int)ReadingKelvinSlider.Value}K";
+        if (ReadingFocusValText is not null) ReadingFocusValText.Text = $"{(int)Math.Round(ReadingFocusSlider.Value * 100)}%";
+        if (_suppressEvents || InspReading.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.ReadingLight.Kelvin = (int)ReadingKelvinSlider.Value;
+        tuning.ReadingLight.CenterFocusBoost = ReadingFocusSlider.Value;
+        AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
+    }
+
+    private void OnReadingToggled(object s, RoutedEventArgs e)
+    {
+        if (_suppressEvents || InspReading.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.ReadingLight.WarmEdgeSoftening = ReadingWarmEdgeToggle.IsOn;
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnNightlightPresetClick(object sender, RoutedEventArgs e)
+    {
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null || sender is not Button b || b.Tag is not string hex) return;
+        tuning.Nightlight.HexColor = hex;
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnNightlightChanged(object s, RangeBaseValueChangedEventArgs e)
+    {
+        if (NightlightBrightValText is not null) NightlightBrightValText.Text = $"{(int)NightlightBrightSlider.Value}%";
+        if (_suppressEvents || InspNightlight.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.Nightlight.BrightnessPercent = (int)NightlightBrightSlider.Value;
+        AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
+    }
+
+    private void OnNightlightFadeChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || InspNightlight.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out var dev, out _);
+        if (tuning is null) return;
+        if ((NightlightFadeCombo.SelectedItem as ComboBoxItem)?.Tag is string mStr && int.TryParse(mStr, out int mins))
+        {
+            tuning.Nightlight.SleepFadeMinutes = mins;
+            AppController.Current.Engine.ResetNightlightTimer(dev?.Id);
+            AppController.Current.Engine.NotifySettingsMutated();
+        }
+    }
+
+    private void OnNightlightToggled(object s, RoutedEventArgs e)
+    {
+        if (_suppressEvents || InspNightlight.Visibility != Visibility.Visible) return;
+        var tuning = GetActiveTuning(out _, out _);
+        if (tuning is null) return;
+        tuning.Nightlight.GentlePulse = NightlightPulseToggle.IsOn;
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
     private void OnBleHardwareEffectChanged(object s, SelectionChangedEventArgs e)
     {
         if (_suppressEvents || InspBleFx.Visibility != Visibility.Visible) return;
@@ -1054,6 +1665,7 @@ public sealed partial class ControlPage : Page
 
     private void OnBleHardwareSpeedChanged(object s, RangeBaseValueChangedEventArgs e)
     {
+        if (BleFxSpeedValText is not null) BleFxSpeedValText.Text = $"{(int)BleHardwareSpeedSlider.Value}%";
         if (_suppressEvents || InspBleFx.Visibility != Visibility.Visible) return;
         var tuning = GetActiveTuning(out _, out _);
         if (tuning is null) return;
@@ -1069,12 +1681,16 @@ public sealed partial class ControlPage : Page
             var dev = AppController.Current.GetSelectedDevice();
             engine.StartSequenceRecording(dev?.Calibration.LedCount ?? 65);
             RecordSeqButton.Content = "Stop & save recording";
-            RecordStatusText.Text = "Recording live LED output...";
+            RecordLiveRow.Visibility = Visibility.Visible;
+            RecordStatusText.Visibility = Visibility.Collapsed;
+            RecordElapsedText.Text = "0.0s";
         }
         else
         {
             var path = engine.StopAndSaveSequenceRecording();
             RecordSeqButton.Content = "Start 60s recording";
+            RecordLiveRow.Visibility = Visibility.Collapsed;
+            RecordStatusText.Visibility = Visibility.Visible;
             RecordStatusText.Text = path is not null ? $"Saved {System.IO.Path.GetFileName(path)}" : "Stopped.";
             RefreshSequenceList();
         }
@@ -1102,6 +1718,8 @@ public sealed partial class ControlPage : Page
 
     private void OnCircadianChanged(object s, RangeBaseValueChangedEventArgs e)
     {
+        if (CircDayValText is not null) CircDayValText.Text = $"{(int)CircDayKelvin.Value}K";
+        if (CircNightValText is not null) CircNightValText.Text = $"{(int)CircNightKelvin.Value}K";
         if (_suppressEvents || InspCircadian.Visibility != Visibility.Visible) return;
         var tuning = GetActiveTuning(out _, out _);
         if (tuning is null) return;
@@ -1120,6 +1738,33 @@ public sealed partial class ControlPage : Page
         tuning.PcLoad.IncludeMemoryLoad = PcLoadMemToggle.IsOn;
         tuning.PcLoad.ShowAsBarMeter = PcLoadBarToggle.IsOn;
         AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private static void ShowCompactColorPickerFlyout(FrameworkElement anchor, string initialHex, Action<string> onColorPicked)
+    {
+        var picker = new ColorPicker
+        {
+            ColorSpectrumShape = ColorSpectrumShape.Ring,
+            IsAlphaEnabled = false,
+            IsColorChannelTextInputVisible = false,
+            IsHexInputVisible = true
+        };
+        if (RgbColor.TryParseHex(initialHex, out var c))
+        {
+            picker.Color = Color.FromArgb(255, c.R, c.G, c.B);
+        }
+
+        bool ready = false;
+        picker.Loaded += (_, _) => ready = true;
+        picker.ColorChanged += (_, args) =>
+        {
+            if (!ready) return;
+            var rgb = new RgbColor(args.NewColor.R, args.NewColor.G, args.NewColor.B);
+            onColorPicked(rgb.ToHex());
+        };
+
+        var flyout = new Flyout { Content = picker, Placement = FlyoutPlacementMode.Bottom };
+        flyout.ShowAt(anchor);
     }
 
     private static void SelectComboByTag(ComboBox combo, string tag)

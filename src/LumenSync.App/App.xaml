@@ -43,6 +43,17 @@
             <Style x:Key="MutedCaptionStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
+
+            <Style x:Key="TabularNumberStyle" TargetType="TextBlock">
+                <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+                <Setter Property="TextAlignment" Value="Right" />
+            </Style>
+
+            <Style x:Key="MutedTabularNumberStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+                <Setter Property="TextAlignment" Value="Right" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

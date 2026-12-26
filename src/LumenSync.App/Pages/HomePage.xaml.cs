@@ -117,7 +117,7 @@ public sealed partial class HomePage : Page
             MasterBrightSlider.Value = avgB;
             MasterBrightText.Text = $"{avgB}%";
 
-            LightsSubLabel.Text = $"{settings.Devices.Count} configured";
+            LightsCountNum.Text = settings.Devices.Count.ToString();
 
             // Dual-light Sync Group & Complementary Mood state
             bool allLinked = settings.Devices.Count >= 2 && settings.Devices.All(d => d.SyncGroupId is not null);
@@ -129,18 +129,35 @@ public sealed partial class HomePage : Page
             ComplementaryMoodToggle.IsEnabled = bleDev is not null;
             ComplementaryMoodToggle.IsChecked = bleDev?.Calibration.BleSamplingMode == BleSyncSamplingMode.ComplementaryMood;
 
-            // Routines & Environment status
-            FocusStatusLine.Text = engine.FocusTimer.IsRunning
-                ? $"Focus timer: {(engine.FocusTimer.IsBreakPhase ? "Break" : "Focus")} · {engine.FocusTimer.Remaining:mm\\:ss} left"
-                : "Focus timer: Stopped";
+            // Routines & Environment status (non-jittering independent number blocks)
+            if (engine.FocusTimer.IsRunning)
+            {
+                FocusStatusPrefix.Text = $"Focus timer: {(engine.FocusTimer.IsBreakPhase ? "Break" : "Focus")} ·";
+                FocusStatusTimeNum.Text = $"{engine.FocusTimer.Remaining:mm\\:ss}";
+                FocusStatusTimeNum.Visibility = Visibility.Visible;
+                FocusStatusSuffix.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                FocusStatusPrefix.Text = "Focus timer: Stopped";
+                FocusStatusTimeNum.Visibility = Visibility.Collapsed;
+                FocusStatusSuffix.Visibility = Visibility.Collapsed;
+            }
 
-            int activeSched = settings.Schedules.Count(s => s.Enabled);
-            int activeRules = settings.AppRules.Count(r => r.Enabled);
-            ScheduleStatusLine.Text = $"Schedules: {activeSched} active · App profiles: {activeRules} active";
+            SchedCountNum.Text = settings.Schedules.Count(s => s.Enabled).ToString();
+            AppRuleCountNum.Text = settings.AppRules.Count(r => r.Enabled).ToString();
 
-            AmbientStatusLine.Text = settings.AmbientSensor.Enabled
-                ? $"Ambient sensor: Active ({(engine.LatestAmbientLux.HasValue ? $"{engine.LatestAmbientLux:0} lux" : "waiting")})"
-                : "Ambient sensor: Off";
+            if (settings.AmbientSensor.Enabled)
+            {
+                AmbientStatusPrefix.Text = "Ambient sensor: Active ·";
+                AmbientLuxNum.Text = engine.LatestAmbientLux.HasValue ? $"{engine.LatestAmbientLux:0} lux" : "waiting";
+                AmbientLuxNum.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                AmbientStatusPrefix.Text = "Ambient sensor: Off";
+                AmbientLuxNum.Visibility = Visibility.Collapsed;
+            }
 
             RebuildLightCards();
             RebuildFavorites();
@@ -206,14 +223,26 @@ public sealed partial class HomePage : Page
         titleStack.Children.Add(nameLine);
 
         string spec = snap.Transport == DeviceTransport.RobobloqUsb
-            ? $"USB · {snap.LedCount} LEDs · {(int)snap.Sides} sides"
+            ? $"USB · {snap.LedCount:D2} LEDs · {(int)snap.Sides} sides"
             : "Bluetooth LE · ELK";
-        string modeInfo = snap.PowerOn ? $"{snap.Mode}{(snap.FramesPerSecond > 0.5 ? $" · {snap.FramesPerSecond:0} FPS" : "")}" : "Standby";
-        titleStack.Children.Add(new TextBlock
+        var specRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        specRow.Children.Add(new TextBlock
         {
-            Text = $"{spec} · {modeInfo}",
+            Text = $"{spec} · {(snap.PowerOn ? snap.Mode.ToString() : "Standby")}",
             Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
         });
+        if (snap.PowerOn && snap.FramesPerSecond > 0.5)
+        {
+            specRow.Children.Add(new TextBlock { Text = "·", Style = (Style)Application.Current.Resources["MutedCaptionStyle"] });
+            specRow.Children.Add(new TextBlock
+            {
+                Text = $"{snap.FramesPerSecond:0} FPS",
+                MinWidth = 44,
+                Style = (Style)Application.Current.Resources["MutedTabularNumberStyle"],
+                TextAlignment = TextAlignment.Left
+            });
+        }
+        titleStack.Children.Add(specRow);
 
         var pwr = new ToggleSwitch
         {
@@ -254,8 +283,7 @@ public sealed partial class HomePage : Page
         {
             Text = $"{snap.Brightness}%",
             VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
+            Style = (Style)Application.Current.Resources["MutedTabularNumberStyle"]
         };
         var slider = new Slider { Minimum = 0, Maximum = 100, Value = snap.Brightness };
         slider.ValueChanged += (_, e) =>

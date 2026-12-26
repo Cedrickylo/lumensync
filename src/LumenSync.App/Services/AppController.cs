@@ -90,9 +90,9 @@ public sealed class AppController : IAsyncDisposable
         else UiDispatcher.TryEnqueue(ShowMainWindowSync);
     }
 
-    public void NavigateToSubPage(Type pageType, string subTitle)
+    public void NavigateToSubPage(Type pageType, string subTitle, object? parameter = null)
     {
-        UiDispatcher.TryEnqueue(() => _mainWindow?.NavigateToSubPage(pageType, subTitle));
+        UiDispatcher.TryEnqueue(() => _mainWindow?.NavigateToSubPage(pageType, subTitle, parameter));
     }
 
     public void PushInPageSubView(string subTitle, Action onBackAction)
@@ -133,6 +133,7 @@ public sealed class AppController : IAsyncDisposable
                 _quickWindow.Closed += (_, _) =>
                 {
                     _quickWindow = null;
+                    Engine.SetQuickControlsVisibility(false);
                     if (!IsMainWindowVisible)
                     {
                         Engine.RequestBackgroundMemoryTrim();
@@ -140,6 +141,7 @@ public sealed class AppController : IAsyncDisposable
                 };
                 ApplyThemeToWindow(_quickWindow);
             }
+            Engine.SetQuickControlsVisibility(true);
             _quickWindow.ShowAtTrayPosition(anchorToTray);
         });
     }

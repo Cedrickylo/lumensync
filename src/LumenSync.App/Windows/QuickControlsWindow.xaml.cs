@@ -33,6 +33,8 @@ public sealed partial class QuickControlsWindow : Window
 
         _hwnd = WindowNative.GetWindowHandle(this);
         _appWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(_hwnd));
+        _appWindow.IsShownInSwitchers = false;
+        HideFromTaskbarNative(_hwnd);
         _appWindow.Resize(new SizeInt32(400, 560));
 
         if (_appWindow.Presenter is OverlappedPresenter presenter)
@@ -136,11 +138,20 @@ public sealed partial class QuickControlsWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isClosing) return;
-            var snap = _selectedTargetId == AllDevicesTag
-                ? snaps.FirstOrDefault()
-                : snaps.FirstOrDefault(s => s.Id == _selectedTargetId) ?? snaps.FirstOrDefault();
+            var snap = ResolvePreviewSnapshot(snaps);
             RenderMiniBar(snap);
         });
+    }
+
+    private LightDeviceSnapshot? ResolvePreviewSnapshot(IReadOnlyList<LightDeviceSnapshot> snaps)
+    {
+        if (_selectedTargetId != AllDevicesTag)
+            return snaps.FirstOrDefault(s => s.Id == _selectedTargetId) ?? snaps.FirstOrDefault();
+
+        return snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected && s.PowerOn && s.Transport == DeviceTransport.RobobloqUsb)
+            ?? snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected && s.PowerOn)
+            ?? snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected)
+            ?? snaps.FirstOrDefault();
     }
 
     private void SyncDeviceComboIfChanged(List<LightDeviceSnapshot> snaps)
@@ -174,13 +185,35 @@ public sealed partial class QuickControlsWindow : Window
             SyncDeviceComboIfChanged(snaps);
 
             int conn = engine.ConnectedDeviceCount;
-            LightDeviceSnapshot? targetSnap = _selectedTargetId == AllDevicesTag
-                ? snaps.FirstOrDefault()
-                : snaps.FirstOrDefault(s => s.Id == _selectedTargetId);
+            LightDeviceSnapshot? targetSnap = ResolvePreviewSnapshot(snaps);
 
             if (_selectedTargetId == AllDevicesTag)
             {
-                ActiveModeTitle.Text = targetSnap?.Mode.ToString() ?? "Off";
+                var relevant = snaps.Where(s => s.Status == ConnectionStatus.Connected).ToList();
+                if (relevant.Count == 0) relevant = snaps;
+
+                var distinctModes = relevant
+                    .Select(s => s.PowerOn ? s.Mode : LightingMode.Off)
+                    .Distinct()
+                    .ToList();
+
+                if (distinctModes.Count == 0)
+                {
+                    ActiveModeTitle.Text = "Off";
+                }
+                else if (distinctModes.Count == 1)
+                {
+                    ActiveModeTitle.Text = FormatModeName(distinctModes[0]);
+                }
+                else
+                {
+                    ActiveModeTitle.Text = string.Join(" · ", distinctModes.Select(FormatModeName));
+                }
+
+                // Highlight solid when all lights share one mode (or are synced); show outlines on all active modes when mixed/unlinked!
+                bool allSameMode = distinctModes.Count == 1 && distinctModes[0] != LightingMode.Off;
+                UpdateModeButtonVisuals(distinctModes, isMixedMultiMode: !allSameMode && distinctModes.Count > 1);
+
                 ConnSubtitle.Text = conn > 0 ? $"Controlling all · {conn} light{(conn > 1 ? "s" : "")} connected" : "Not connected";
                 StartStopBtn.Content = engine.AnyLightOn ? "Stop All" : "Start All";
                 int avgB = engine.Settings.Devices.Count > 0 ? (int)engine.Settings.Devices.Average(d => d.Brightness) : 80;
@@ -189,11 +222,19 @@ public sealed partial class QuickControlsWindow : Window
             }
             else if (targetSnap is not null)
             {
-                ActiveModeTitle.Text = targetSnap.Mode.ToString();
+                var activeMode = targetSnap.PowerOn ? targetSnap.Mode : LightingMode.Off;
+                ActiveModeTitle.Text = FormatModeName(activeMode);
+                UpdateModeButtonVisuals(activeMode == LightingMode.Off ? Array.Empty<LightingMode>() : new[] { activeMode }, isMixedMultiMode: false);
+
                 ConnSubtitle.Text = $"{targetSnap.Name} · {targetSnap.Status}";
                 StartStopBtn.Content = targetSnap.PowerOn ? "Stop" : "Start";
                 MasterBrightnessSlider.Value = targetSnap.Brightness;
                 BrightPctText.Text = $"{targetSnap.Brightness}%";
+            }
+            else
+            {
+                ActiveModeTitle.Text = "Off";
+                UpdateModeButtonVisuals(Array.Empty<LightingMode>(), isMixedMultiMode: false);
             }
 
             FooterConnText.Text = conn > 0 ? $"{conn} connected{(engine.IsGameModeActive ? " · Game" : "")}" : "Disconnected · Eco";
@@ -380,6 +421,80 @@ public sealed partial class QuickControlsWindow : Window
         }
     }
 
+    private void UpdateModeButtonVisuals(IReadOnlyCollection<LightingMode> activeModes, bool isMixedMultiMode)
+    {
+        (Button Btn, LightingMode Mode)[] buttons =
+        {
+            (QuickModeColorBtn, LightingMode.Color),
+            (QuickModeScreenBtn, LightingMode.Screen),
+            (QuickModeMusicBtn, LightingMode.Music),
+            (QuickModeBlendBtn, LightingMode.Blend),
+            (QuickModeEffectsBtn, LightingMode.Effects)
+        };
+
+        var res = Application.Current.Resources;
+        var accentFill = res.TryGetValue("AccentFillColorDefaultBrush", out object af) ? af as Brush : null;
+        var onAccentFg = res.TryGetValue("TextOnAccentFillColorPrimaryBrush", out object oaf) ? oaf as Brush : null;
+        var accentText = res.TryGetValue("AccentTextFillColorPrimaryBrush", out object at) ? at as Brush : accentFill;
+        var transparentBrush = new SolidColorBrush(Colors.Transparent);
+
+        foreach (var (btn, mode) in buttons)
+        {
+            bool isActive = activeModes.Contains(mode);
+            if (!isActive)
+            {
+                btn.Background = transparentBrush;
+                btn.BorderBrush = transparentBrush;
+                btn.BorderThickness = new Thickness(1.5);
+                btn.ClearValue(Control.ForegroundProperty);
+            }
+            else if (isMixedMultiMode)
+            {
+                // Unlinked lights on different modes: show crisp accent outline on each active mode
+                btn.Background = transparentBrush;
+                btn.BorderBrush = accentFill ?? transparentBrush;
+                btn.BorderThickness = new Thickness(1.5);
+                if (accentText is not null) btn.Foreground = accentText;
+                else btn.ClearValue(Control.ForegroundProperty);
+            }
+            else
+            {
+                // Single light or all lights synced/same mode: full accent highlight fill
+                btn.Background = accentFill ?? transparentBrush;
+                btn.BorderBrush = accentFill ?? transparentBrush;
+                btn.BorderThickness = new Thickness(1.5);
+                if (onAccentFg is not null) btn.Foreground = onAccentFg;
+                else btn.ClearValue(Control.ForegroundProperty);
+            }
+        }
+    }
+
+    private static string FormatModeName(LightingMode mode) => mode switch
+    {
+        LightingMode.Off => "Off",
+        LightingMode.BleHardwareEffect => "Hardware FX",
+        LightingMode.PcLoad => "PC Load",
+        LightingMode.DualZone => "Dual-Tone",
+        LightingMode.ReadingLight => "Reading",
+        LightingMode.Gradient => "Gradient",
+        LightingMode.Nightlight => "Nightlight",
+        _ => mode.ToString()
+    };
+
+    private static void HideFromTaskbarNative(IntPtr hwnd)
+    {
+        try
+        {
+            const int GWL_EXSTYLE = -20;
+            const long WS_EX_TOOLWINDOW = 0x00000080L;
+            const long WS_EX_APPWINDOW = 0x00040000L;
+            IntPtr exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            long updated = (exStyle.ToInt64() | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(updated));
+        }
+        catch { }
+    }
+
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
@@ -388,4 +503,6 @@ public sealed partial class QuickControlsWindow : Window
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 }

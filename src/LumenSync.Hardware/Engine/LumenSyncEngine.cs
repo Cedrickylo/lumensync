@@ -34,6 +34,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RgbColor[]> _prevColors = new();
     private readonly ConcurrentDictionary<string, RgbColor[]> _previewColors = new();
     private readonly ConcurrentDictionary<string, DeviceColorSmoother> _smoothers = new();
+    private readonly ConcurrentDictionary<string, SyncDelayBuffer> _syncDelayBuffers = new();
+    private readonly ConcurrentDictionary<string, double> _nightlightStartSec = new();
     private readonly ConcurrentDictionary<string, DeviceTransitionState> _transitions = new();
     private readonly ConcurrentDictionary<string, double> _deviceFps = new();
     private readonly ConcurrentDictionary<string, long> _lastFrameTicks = new();
@@ -66,6 +68,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private bool _isLocked;
     private bool _isDisplayOff;
     private bool _isMainWindowVisible = true;
+    private bool _isQuickControlsVisible;
+    private bool IsAnyUiVisible => _isMainWindowVisible || _isQuickControlsVisible;
     private bool _autoGameDetected;
     private string? _detectedGameProc;
     private bool _alsManualOverride;
@@ -132,19 +136,34 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     {
         _isMainWindowVisible = visible;
         EvaluatePowerAndLoopState();
-        if (!visible && Settings.TrimMemoryInTray)
+        if (!IsAnyUiVisible && Settings.TrimMemoryInTray)
         {
             RequestBackgroundMemoryTrim();
         }
-        else if (visible)
+        else if (IsAnyUiVisible)
         {
             CancelPendingMemoryTrim();
         }
     }
 
+    public void SetQuickControlsVisibility(bool visible)
+    {
+        _isQuickControlsVisible = visible;
+        EvaluatePowerAndLoopState();
+        if (visible)
+        {
+            CancelPendingMemoryTrim();
+            PreviewUpdated?.Invoke(GetDeviceSnapshots());
+        }
+        else if (!IsAnyUiVisible && Settings.TrimMemoryInTray)
+        {
+            RequestBackgroundMemoryTrim();
+        }
+    }
+
     public void RequestBackgroundMemoryTrim()
     {
-        if (_isMainWindowVisible || !Settings.TrimMemoryInTray) return;
+        if (IsAnyUiVisible || !Settings.TrimMemoryInTray) return;
 
         CancellationTokenSource cts;
         lock (_stateLock)
@@ -162,7 +181,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             {
                 // Give unloaded WinUI 3 pages/windows a moment to detach before compacting + trimming
                 await Task.Delay(400, token).ConfigureAwait(false);
-                if (!_isMainWindowVisible && !token.IsCancellationRequested)
+                if (!IsAnyUiVisible && !token.IsCancellationRequested)
                 {
                     PowerEfficiencyManager.TrimWorkingSet(compactLoh: true);
                 }
@@ -780,10 +799,65 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             if (cfg is null) return;
             cfg.SyncGroupId = syncGroupId;
         }
+        _syncDelayBuffers.TryRemove(deviceId, out _);
         SaveSettings();
         _ = ApplyAllStaticStatesAsync();
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
+    }
+
+    public void SetDeviceGroupSyncOffset(string deviceId, int offsetMs, bool debounceSave = true)
+    {
+        lock (_stateLock)
+        {
+            var cfg = Settings.Devices.FirstOrDefault(d => d.Id == deviceId);
+            if (cfg is null) return;
+            cfg.GroupSyncOffsetMs = Math.Clamp(offsetMs, -500, 500);
+        }
+        NotifySettingsMutated(debounceSave);
+    }
+
+    public SyncGroupConfig CreateSyncGroup(string name)
+    {
+        SyncGroupConfig grp;
+        lock (_stateLock)
+        {
+            grp = new SyncGroupConfig
+            {
+                Id = Guid.NewGuid().ToString("N")[..8],
+                Name = string.IsNullOrWhiteSpace(name) ? $"Sync Group {Settings.SyncGroups.Count + 1}" : name.Trim(),
+                Mode = LightingMode.Screen,
+                MasterBrightness = 100,
+                PowerOn = true
+            };
+            Settings.SyncGroups.Add(grp);
+        }
+        SaveSettings();
+        StateChanged?.Invoke();
+        return grp;
+    }
+
+    public void DeleteSyncGroup(string groupId)
+    {
+        lock (_stateLock)
+        {
+            foreach (var d in Settings.Devices.Where(x => x.SyncGroupId == groupId))
+            {
+                d.SyncGroupId = null;
+                _syncDelayBuffers.TryRemove(d.Id, out _);
+            }
+            Settings.SyncGroups.RemoveAll(g => g.Id == groupId);
+        }
+        SaveSettings();
+        _ = ApplyAllStaticStatesAsync();
+        EvaluatePowerAndLoopState();
+        StateChanged?.Invoke();
+    }
+
+    public void ResetNightlightTimer(string? deviceId = null)
+    {
+        if (deviceId is null) _nightlightStartSec.Clear();
+        else _nightlightStartSec.TryRemove(deviceId, out _);
     }
 
     public async Task SetAllPowerAsync(bool on, bool immediate = false)
@@ -1114,6 +1188,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     LedCount = cfg.Transport == DeviceTransport.RobobloqUsb ? cfg.Calibration.LedCount : 1,
                     Sides = cfg.Calibration.Sides,
                     SyncGroupId = cfg.SyncGroupId,
+                    GroupSyncOffsetMs = cfg.GroupSyncOffsetMs,
                     Mode = mode,
                     FramesPerSecond = fps,
                     Telemetry = telemetry,
@@ -1212,7 +1287,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     var (power, mode, _, _) = ResolveEffectiveTarget(cfg);
                     if (power && mode is LightingMode.Screen or LightingMode.Music or LightingMode.Blend
                         or LightingMode.Effects or LightingMode.Studio or LightingMode.Replay
-                        or LightingMode.Circadian or LightingMode.PcLoad)
+                        or LightingMode.Circadian or LightingMode.PcLoad or LightingMode.Nightlight)
                     {
                         needsDynamicLoop = true;
                         break;
@@ -1243,8 +1318,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         }
         TrayVisualStateChanged?.Invoke(trayState, tooltip);
 
-        bool shouldUseEcoQos = Settings.EnableEcoQosWhenDisconnected && (connected == 0 || pausedByPower || (!needsDynamicLoop && !_isMainWindowVisible));
-        PowerEfficiencyManager.SetEfficiencyMode(shouldUseEcoQos, dropPriorityToIdle: shouldUseEcoQos && !_isMainWindowVisible);
+        bool shouldUseEcoQos = Settings.EnableEcoQosWhenDisconnected && (connected == 0 || pausedByPower || (!needsDynamicLoop && !IsAnyUiVisible));
+        PowerEfficiencyManager.SetEfficiencyMode(shouldUseEcoQos, dropPriorityToIdle: shouldUseEcoQos && !IsAnyUiVisible);
 
         bool shouldRunLoop = !pausedByPower && connected > 0 && (needsDynamicLoop || needsRoutinesTick);
         if (shouldRunLoop)
@@ -1342,16 +1417,31 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         }
 
         _transitions.TryRemove(cfg.Id, out _);
-        if (mode == LightingMode.Color)
+        if (mode is LightingMode.Color or LightingMode.Gradient or LightingMode.DualZone or LightingMode.ReadingLight)
         {
-            var raw = EffectRenderer.ResolveSolidColor(tuning.Color);
-            var buf = new[] { raw };
-            var prev = _prevColors.GetOrAdd(cfg.Id, _ => new RgbColor[1]);
-            EffectRenderer.ApplyPostProcessing(buf, prev, effectiveBright, Settings.Comfort, cfg.Calibration, 0.05, applyChannelRemap: true);
-            await tr.SendSolidAsync(buf[0], cfg.Calibration).ConfigureAwait(false);
-            int previewLen = cfg.Transport == DeviceTransport.RobobloqUsb ? Math.Clamp(cfg.Calibration.LedCount, 1, 127) : 1;
-            var previewArr = new RgbColor[previewLen];
-            Array.Fill(previewArr, raw.Scale(Math.Min(effectiveBright, Settings.Comfort.MaxBrightnessCeiling) / 100.0));
+            int ledCount = cfg.Transport == DeviceTransport.RobobloqUsb ? Math.Clamp(cfg.Calibration.LedCount, 1, 127) : 1;
+            var rawBuf = new RgbColor[ledCount];
+            int dummyBright = effectiveBright;
+            RenderDeviceLogicalColors(cfg, mode, tuning, null, null, new Dictionary<string, RgbColor>(), null, _clock.Elapsed.TotalSeconds, rawBuf, ref dummyBright);
+
+            var prev = _prevColors.GetOrAdd(cfg.Id, _ => new RgbColor[ledCount]);
+            if (prev.Length != ledCount) { prev = new RgbColor[ledCount]; _prevColors[cfg.Id] = prev; }
+
+            var previewArr = new RgbColor[ledCount];
+            double previewScale = Math.Min(effectiveBright, Settings.Comfort.MaxBrightnessCeiling) / 100.0;
+            for (int i = 0; i < ledCount; i++) previewArr[i] = rawBuf[i].Scale(previewScale);
+
+            EffectRenderer.ApplyPostProcessing(rawBuf, prev, effectiveBright, Settings.Comfort, cfg.Calibration, 0.05, applyChannelRemap: true);
+            if (cfg.Transport == DeviceTransport.RobobloqUsb)
+            {
+                var physical = new RgbColor[ledCount];
+                EffectRenderer.ApplyStripGeometry(rawBuf, physical, cfg.Calibration);
+                await tr.SendFrameAsync(physical, cfg.Calibration).ConfigureAwait(false);
+            }
+            else
+            {
+                await tr.SendSolidAsync(rawBuf[0], cfg.Calibration).ConfigureAwait(false);
+            }
             _previewColors[cfg.Id] = previewArr;
         }
         else if (tr.Transport == DeviceTransport.ElkBledomBle)
@@ -1394,9 +1484,11 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         var audioSamples = new float[AudioFftAnalyzer.FftSize];
         var active = new List<(LightDeviceConfig Cfg, ILightDeviceTransport Tr, bool Power, LightingMode Mode, int Bright, ModeTuningSet Tuning)>(8);
         var groupAverages = new Dictionary<string, RgbColor>(4);
+        var groupMinOffsetMs = new Dictionary<string, int>(4);
         var logicalBuf = new RgbColor[127];
         var targetDispBuf = new RgbColor[127];
         var smoothedDispBuf = new RgbColor[127];
+        var delayedDispBuf = new RgbColor[127];
         var physicalBuf = new RgbColor[127];
         var gameBleCal = new DeviceCalibration();
         var cueZone = new StudioZone();
@@ -1532,6 +1624,15 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
 
             groupAverages.Clear();
+            groupMinOffsetMs.Clear();
+            foreach (var item in active)
+            {
+                if (item.Cfg.SyncGroupId is string gid)
+                {
+                    int off = Math.Clamp(item.Cfg.GroupSyncOffsetMs, -500, 500);
+                    groupMinOffsetMs[gid] = groupMinOffsetMs.TryGetValue(gid, out int curMin) ? Math.Min(curMin, off) : off;
+                }
+            }
             RgbColor? primaryRobobloqAvg = null;
             bool anyTransitionCompleted = false;
 
@@ -1593,7 +1694,11 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 if (!item.Power || item.Mode is LightingMode.Off or LightingMode.BleHardwareEffect)
                     continue;
 
-                if (item.Mode == LightingMode.Color && activeCue is null && transition is null)
+                if (item.Mode != LightingMode.Nightlight)
+                    _nightlightStartSec.TryRemove(item.Cfg.Id, out _);
+
+                if (item.Mode is LightingMode.Color or LightingMode.Gradient or LightingMode.DualZone or LightingMode.ReadingLight
+                    && activeCue is null && transition is null)
                     continue;
 
                 // Game Mode BLE wireless discipline: optionally pause BLE chatter during games
@@ -1659,6 +1764,13 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 var smoother = _smoothers.GetOrAdd(item.Cfg.Id, _ => new DeviceColorSmoother());
                 bool capturePreview = !gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming;
 
+                int relDelayMs = 0;
+                if (item.Cfg.SyncGroupId is string delayGid && groupMinOffsetMs.TryGetValue(delayGid, out int minOff))
+                {
+                    relDelayMs = Math.Clamp(item.Cfg.GroupSyncOffsetMs - minOff, 0, 1000);
+                }
+                double relDelaySec = relDelayMs / 1000.0;
+
                 if (transition is not null)
                 {
                     // Smooth cubic ease-out color/brightness/mode crossfade from StartDisplayColors -> target
@@ -1681,16 +1793,33 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                         var blended = RgbColor.Lerp(startCol, tgt, easedT);
                         smoothedDispBuf[i] = blended;
                         prev[i] = blended;
-                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(blended).RemapChannels(item.Cfg.Calibration.ChannelOrder);
                     }
 
                     smoother.SyncFromDisplay(smoothedDispBuf.AsSpan(0, ledCount));
-                    if (capturePreview)
+
+                    ReadOnlySpan<RgbColor> dispOut = smoothedDispBuf.AsSpan(0, ledCount);
+                    if (relDelayMs > 0)
                     {
-                        UpdatePreviewColorsInPlace(item.Cfg.Id, smoothedDispBuf.AsSpan(0, ledCount));
+                        var delayBuf = _syncDelayBuffers.GetOrAdd(item.Cfg.Id, _ => new SyncDelayBuffer());
+                        delayBuf.PushAndSample(nowSec, dispOut, relDelaySec, delayedDispBuf.AsSpan(0, ledCount));
+                        dispOut = delayedDispBuf.AsSpan(0, ledCount);
+                    }
+                    else if (_syncDelayBuffers.TryRemove(item.Cfg.Id, out var oldDelay))
+                    {
+                        oldDelay.Clear();
                     }
 
-                    if (rawT >= 1.0)
+                    for (int i = 0; i < ledCount; i++)
+                    {
+                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(dispOut[i]).RemapChannels(item.Cfg.Calibration.ChannelOrder);
+                    }
+
+                    if (capturePreview)
+                    {
+                        UpdatePreviewColorsInPlace(item.Cfg.Id, dispOut);
+                    }
+
+                    if ((nowSec - transition.StartTimeSec) >= transition.DurationSec + relDelaySec)
                     {
                         _transitions.TryRemove(item.Cfg.Id, out _);
                         anyTransitionCompleted = true;
@@ -1735,7 +1864,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     {
                         smoothTimeSec = DeviceColorSmoother.SliderToSmoothTimeSeconds(item.Tuning.Effects.Smoothing);
                     }
-                    else if (item.Mode is LightingMode.PcLoad or LightingMode.Circadian or LightingMode.Studio)
+                    else if (item.Mode is LightingMode.PcLoad or LightingMode.Circadian or LightingMode.Studio or LightingMode.Nightlight)
                     {
                         smoothTimeSec = Settings.Comfort.SmoothColorTransitions ? 0.28 : 0.0;
                     }
@@ -1746,15 +1875,27 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                     smoother.Step(targetDispBuf.AsSpan(0, ledCount), smoothedDispBuf.AsSpan(0, ledCount), smoothTimeSec, dt, maxSpeed);
 
+                    ReadOnlySpan<RgbColor> dispOut = smoothedDispBuf.AsSpan(0, ledCount);
+                    if (relDelayMs > 0)
+                    {
+                        var delayBuf = _syncDelayBuffers.GetOrAdd(item.Cfg.Id, _ => new SyncDelayBuffer());
+                        delayBuf.PushAndSample(nowSec, dispOut, relDelaySec, delayedDispBuf.AsSpan(0, ledCount));
+                        dispOut = delayedDispBuf.AsSpan(0, ledCount);
+                    }
+                    else if (_syncDelayBuffers.TryRemove(item.Cfg.Id, out var oldDelay))
+                    {
+                        oldDelay.Clear();
+                    }
+
                     for (int i = 0; i < ledCount; i++)
                     {
-                        prev[i] = smoothedDispBuf[i];
-                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(smoothedDispBuf[i]).RemapChannels(item.Cfg.Calibration.ChannelOrder);
+                        prev[i] = dispOut[i];
+                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(dispOut[i]).RemapChannels(item.Cfg.Calibration.ChannelOrder);
                     }
 
                     if (capturePreview)
                     {
-                        UpdatePreviewColorsInPlace(item.Cfg.Id, smoothedDispBuf.AsSpan(0, ledCount));
+                        UpdatePreviewColorsInPlace(item.Cfg.Id, dispOut);
                     }
                 }
 
@@ -1794,7 +1935,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
 
             long previewNow = Stopwatch.GetTimestamp();
-            bool shouldEmitPreview = _isMainWindowVisible && (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming);
+            bool shouldEmitPreview = IsAnyUiVisible && (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming);
             if (shouldEmitPreview && (anyTransitionCompleted || (previewNow - lastPreviewPush) > Stopwatch.Frequency / 18))
             {
                 lastPreviewPush = previewNow;
@@ -1880,6 +2021,15 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                     if (hasAud)
                     {
+                        double screenWeight = Math.Clamp(tuning.Blend.ScreenWeight, 0.1, 1.0);
+                        if (screenWeight < 0.995)
+                        {
+                            Span<RgbColor> musicBuf = leds.Length <= 128 ? stackalloc RgbColor[leds.Length] : new RgbColor[leds.Length];
+                            AudioFftAnalyzer.RenderMusic(audioFrame!.Value, tuning.Music, nowSec, musicBuf);
+                            for (int i = 0; i < leds.Length; i++)
+                                leds[i] = RgbColor.Lerp(musicBuf[i], leds[i], screenWeight);
+                        }
+
                         double depth = Math.Clamp(tuning.Blend.AudioBrightnessDepth, 0, 1);
                         double audioMod = (1.0 - depth) + depth * Math.Clamp(audioFrame!.Value.RmsLevel * 0.9 + audioFrame.Value.BeatIntensity * 0.45, 0.1, 1.35);
                         for (int i = 0; i < leds.Length; i++) leds[i] = leds[i].Scale(audioMod);
@@ -1910,6 +2060,31 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
             case LightingMode.PcLoad:
                 EffectRenderer.RenderPcLoad(tuning.PcLoad, _telemetryWatcher.LastCpuPercent, _telemetryWatcher.LastRamPercent, leds);
+                break;
+
+            case LightingMode.Gradient:
+                EffectRenderer.RenderGradient(tuning.Gradient, leds);
+                break;
+
+            case LightingMode.DualZone:
+                EffectRenderer.RenderDualZone(tuning.DualZone, cfg.Calibration, leds);
+                break;
+
+            case LightingMode.ReadingLight:
+                EffectRenderer.RenderReadingLight(tuning.ReadingLight, cfg.Calibration, leds);
+                break;
+
+            case LightingMode.Nightlight:
+                {
+                    double startSec = _nightlightStartSec.GetOrAdd(cfg.Id, _ => nowSec);
+                    EffectRenderer.RenderNightlight(tuning.Nightlight, nowSec, Math.Max(0.0, nowSec - startSec), leds, out int nightBright, out bool fadeComplete);
+                    overrideBrightness = nightBright;
+                    if (fadeComplete)
+                    {
+                        _nightlightStartSec.TryRemove(cfg.Id, out _);
+                        _ = SetDevicePowerAsync(cfg.Id, false);
+                    }
+                }
                 break;
         }
     }

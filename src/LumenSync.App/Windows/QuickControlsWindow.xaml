@@ -43,35 +43,39 @@
                   SelectionChanged="OnTargetDeviceChanged" ToolTipService.ToolTip="Choose which light to control" />
 
         <!-- Active Mode Title + Start/Stop -->
-        <Grid Grid.Row="2">
-            <StackPanel Spacing="1">
-                <TextBlock x:Name="ActiveModeTitle" Text="Color" FontSize="19" FontWeight="SemiBold" />
-                <TextBlock x:Name="ConnSubtitle" Text="Not connected" Style="{StaticResource MutedCaptionStyle}" />
+        <Grid Grid.Row="2" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                <TextBlock x:Name="ActiveModeTitle" Text="Color" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="ConnSubtitle" Text="Not connected" Style="{StaticResource MutedCaptionStyle}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <Button x:Name="StartStopBtn" Content="Start" MinWidth="78" Height="34" HorizontalAlignment="Right" VerticalAlignment="Center"
+            <Button x:Name="StartStopBtn" Grid.Column="1" Content="Start" MinWidth="78" Height="34" HorizontalAlignment="Right" VerticalAlignment="Center"
                     Style="{StaticResource AccentButtonStyle}" Click="OnStartStopClick" />
         </Grid>
 
-        <!-- 5 Compact Icon Mode Buttons -->
+        <!-- 5 Compact Icon Mode Buttons (Accent fill when active; accent outline when mixed across unlinked lights!) -->
         <Border Grid.Row="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
             <Grid ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <Button Tag="Color" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="4,7">
+                <Button x:Name="QuickModeColorBtn" Tag="Color" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="1.5" BorderBrush="Transparent" CornerRadius="6" Padding="4,7">
                     <StackPanel Spacing="3" HorizontalAlignment="Center"><FontIcon Glyph="&#xE790;" FontSize="13.5" /><TextBlock Text="Color" FontSize="11" /></StackPanel>
                 </Button>
-                <Button Grid.Column="1" Tag="Screen" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="4,7">
+                <Button x:Name="QuickModeScreenBtn" Grid.Column="1" Tag="Screen" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="1.5" BorderBrush="Transparent" CornerRadius="6" Padding="4,7">
                     <StackPanel Spacing="3" HorizontalAlignment="Center"><FontIcon Glyph="&#xE7F4;" FontSize="13.5" /><TextBlock Text="Screen" FontSize="11" /></StackPanel>
                 </Button>
-                <Button Grid.Column="2" Tag="Music" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="4,7">
+                <Button x:Name="QuickModeMusicBtn" Grid.Column="2" Tag="Music" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="1.5" BorderBrush="Transparent" CornerRadius="6" Padding="4,7">
                     <StackPanel Spacing="3" HorizontalAlignment="Center"><FontIcon Glyph="&#xE8D6;" FontSize="13.5" /><TextBlock Text="Music" FontSize="11" /></StackPanel>
                 </Button>
-                <Button Grid.Column="3" Tag="Blend" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="4,7">
+                <Button x:Name="QuickModeBlendBtn" Grid.Column="3" Tag="Blend" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="1.5" BorderBrush="Transparent" CornerRadius="6" Padding="4,7">
                     <StackPanel Spacing="3" HorizontalAlignment="Center"><FontIcon Glyph="&#xE81E;" FontSize="13.5" /><TextBlock Text="Blend" FontSize="11" /></StackPanel>
                 </Button>
-                <Button Grid.Column="4" Tag="Effects" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="4,7">
+                <Button x:Name="QuickModeEffectsBtn" Grid.Column="4" Tag="Effects" Click="OnModeClick" HorizontalAlignment="Stretch" Background="Transparent" BorderThickness="1.5" BorderBrush="Transparent" CornerRadius="6" Padding="4,7">
                     <StackPanel Spacing="3" HorizontalAlignment="Center"><FontIcon Glyph="&#xE945;" FontSize="13.5" /><TextBlock Text="Effects" FontSize="11" /></StackPanel>
                 </Button>
             </Grid>
@@ -85,9 +89,14 @@
 
         <!-- Brightness Slider -->
         <StackPanel Grid.Row="5" Spacing="2">
-            <Grid>
-                <TextBlock Text="Brightness" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                <TextBlock x:Name="BrightPctText" Text="80%" HorizontalAlignment="Right" Style="{StaticResource MutedCaptionStyle}" />
+            <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="40" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Brightness" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <TextBlock x:Name="BrightPctText" Grid.Column="1" Text="80%" VerticalAlignment="Center"
+                           Style="{StaticResource MutedTabularNumberStyle}" />
             </Grid>
             <Slider x:Name="MasterBrightnessSlider" Minimum="0" Maximum="100" Value="80" ValueChanged="OnBrightnessChanged" />
         </StackPanel>
@@ -109,7 +118,7 @@
             <Grid>
                 <CheckBox x:Name="KeepOnTopCheck" Content="Keep on top" Click="OnPinChanged" />
                 <TextBlock x:Name="FooterConnText" Text="Disconnected" HorizontalAlignment="Right" VerticalAlignment="Center"
-                           Style="{StaticResource MutedCaptionStyle}" />
+                           Typography.NumeralAlignment="Tabular" Style="{StaticResource MutedCaptionStyle}" />
             </Grid>
         </Border>
     </Grid>

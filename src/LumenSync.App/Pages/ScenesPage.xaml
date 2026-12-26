@@ -26,7 +26,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Grid.Column="0"
-                               Text="Reusable scenes, global hotkeys, wallpaper/image palettes, and schedules."
+                               Text="Create custom scenes and color palettes, assign global hotkeys, extract wallpaper/image palettes, and export or import bundles."
                                Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
                     <StackPanel x:Name="HeaderActionsPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8"
                                 HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -38,7 +38,7 @@
 
                 <InfoBar x:Name="StatusInfoBar" IsOpen="False" Severity="Informational" />
 
-                <!-- Search, Target Device Selector & Save Current -->
+                <!-- Search, Target Device Selector, New Scene & Save Current -->
                 <Border Style="{StaticResource SurfaceCardStyle}">
                     <Grid x:Name="ToolbarGrid" ColumnSpacing="10" RowSpacing="10">
                         <Grid.ColumnDefinitions>
@@ -55,8 +55,9 @@
                         <ComboBox x:Name="TargetDeviceCombo" Grid.Row="0" Grid.Column="1" MinWidth="170" SelectionChanged="OnTargetDeviceChanged"
                                   ToolTipService.ToolTip="Choose whether scenes and palettes apply to All Lights or a single light" />
                         <StackPanel x:Name="ToolbarButtonsPanel" Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                            <ToggleButton x:Name="FavoritesFilter" Content="Favorites Only" Click="OnFilterChanged" />
-                            <Button Content="Save Current Scene" Style="{StaticResource AccentButtonStyle}" Click="OnSaveCurrentClick" />
+                            <ToggleButton x:Name="FavoritesFilter" Content="Favorites" Click="OnFilterChanged" />
+                            <Button Content="Save Current" Click="OnSaveCurrentClick" ToolTipService.ToolTip="Save current active light settings as a named scene" />
+                            <Button Content="New Scene" Style="{StaticResource AccentButtonStyle}" Click="OnCreateCustomSceneClick" />
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -70,14 +71,17 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Saved Scenes" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="FavoritesCountText" Grid.Column="1" Text="Favorites: 0 / 6" Style="{StaticResource MutedCaptionStyle}"
-                                       HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                <TextBlock Text="Favorites:" Style="{StaticResource MutedCaptionStyle}" />
+                                <TextBlock x:Name="FavoritesCountNum" Text="0" Width="14" Style="{StaticResource MutedTabularNumberStyle}" />
+                                <TextBlock Text="/ 6" Style="{StaticResource MutedCaptionStyle}" />
+                            </StackPanel>
                         </Grid>
                         <StackPanel x:Name="ScenesListPanel" Spacing="8" />
                     </StackPanel>
                 </Border>
 
-                <!-- Palettes + Image Picker -->
+                <!-- Palettes + Custom Palette Creator + Image Picker -->
                 <Border Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel Spacing="10">
                         <Grid x:Name="PalettesHeaderGrid" ColumnSpacing="12" RowSpacing="10">
@@ -93,11 +97,13 @@
                                        Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
                             <Grid x:Name="ImageExtractPanel" Grid.Row="0" Grid.Column="1" ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="ImagePathBox" MinWidth="200" PlaceholderText="Image path (.png/.jpg)..." />
-                                <Button Grid.Column="1" Content="Extract Image" Click="OnExtractImagePathClick" />
+                                <Button Grid.Column="0" Content="New Palette" Style="{StaticResource AccentButtonStyle}" Click="OnCreateCustomPaletteClick" />
+                                <TextBox x:Name="ImagePathBox" Grid.Column="1" MinWidth="175" PlaceholderText="Image path (.png/.jpg)..." />
+                                <Button Grid.Column="2" Content="Extract Image" Click="OnExtractImagePathClick" />
                             </Grid>
                         </Grid>
                         <StackPanel x:Name="PalettesPanel" Spacing="8" />

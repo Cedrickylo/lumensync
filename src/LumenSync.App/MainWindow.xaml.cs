@@ -123,10 +123,10 @@ public sealed partial class MainWindow : Window
         ContentFrame.Navigate(typeof(DevicesPage), deviceId, PageTransitionHelper.GetDrillInTransition());
     }
 
-    public void NavigateToSubPage(Type pageType, string subTitle)
+    public void NavigateToSubPage(Type pageType, string subTitle, object? parameter = null)
     {
         _inPageBackAction = null;
-        ContentFrame.Navigate(pageType, null, PageTransitionHelper.GetDrillInTransition());
+        ContentFrame.Navigate(pageType, parameter, PageTransitionHelper.GetDrillInTransition());
         UpdateHeaderForSubPage(subTitle);
     }
 
@@ -199,6 +199,7 @@ public sealed partial class MainWindow : Window
 
             // 3. WORKSPACE (clean focused lighting workspace)
             NavView.MenuItems.Add(new NavigationViewItemHeader { Content = "Workspace" });
+            NavView.MenuItems.Add(new NavigationViewItem { Content = "Groups", Tag = "groups", Icon = new FontIcon { Glyph = "\uE71B" } });
             NavView.MenuItems.Add(new NavigationViewItem { Content = "Scenes & Palettes", Tag = "scenes", Icon = new FontIcon { Glyph = "\uF0E2" } });
             NavView.MenuItems.Add(new NavigationViewItem { Content = "Studio", Tag = "studio", Icon = new FontIcon { Glyph = "\uE81E" } });
             NavView.MenuItems.Add(new NavigationViewItem { Content = "Routines & Timers", Tag = "routines", Icon = new FontIcon { Glyph = "\uE823" } });
@@ -278,6 +279,7 @@ public sealed partial class MainWindow : Window
         (Type pageType, string title) = tag switch
         {
             "home" => (typeof(HomePage), "Home"),
+            "groups" => (typeof(GroupsPage), "Groups"),
             "scenes" => (typeof(ScenesPage), "Scenes & Palettes"),
             "studio" => (typeof(StudioPage), "Studio"),
             "routines" => (typeof(RoutinesPage), "Routines & Timers"),
@@ -287,10 +289,16 @@ public sealed partial class MainWindow : Window
             _ => (typeof(HomePage), "Home")
         };
 
-        _currentRootTitle = title;
-        if (forceNavigate || ContentFrame.Content?.GetType() != pageType)
+        object? navParam = null;
+        if (tag == "studio" && prevTag.StartsWith("device:", StringComparison.Ordinal))
         {
-            ContentFrame.Navigate(pageType, null, navTransition);
+            navParam = prevTag["device:".Length..];
+        }
+
+        _currentRootTitle = title;
+        if (forceNavigate || ContentFrame.Content?.GetType() != pageType || navParam is not null)
+        {
+            ContentFrame.Navigate(pageType, navParam, navTransition);
         }
         UpdateHeaderForCurrentTag(animateHeader: prevTag != tag);
         RefreshHeaderAndFooter();

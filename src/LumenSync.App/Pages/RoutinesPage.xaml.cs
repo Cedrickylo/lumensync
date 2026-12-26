@@ -1,4 +1,5 @@
 using LumenSync.App.Services;
+using LumenSync.Core.Engine;
 using LumenSync.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -43,9 +44,9 @@ public sealed partial class RoutinesPage : Page
             AlsCol0.Width = new GridLength(1, GridUnitType.Star);
             AlsCol1.Width = new GridLength(1, GridUnitType.Star);
             AlsCol2.Width = new GridLength(0);
-            Grid.SetRow(ExternalLuxSlider, 1);
-            Grid.SetColumn(ExternalLuxSlider, 0);
-            Grid.SetColumnSpan(ExternalLuxSlider, 2);
+            AlsCol3.Width = new GridLength(0);
+            Grid.SetRow(AlsFileToggle, 1); Grid.SetColumn(AlsFileToggle, 0);
+            Grid.SetRow(AlsResumeBtn, 1); Grid.SetColumn(AlsResumeBtn, 1);
         }
         else
         {
@@ -55,10 +56,10 @@ public sealed partial class RoutinesPage : Page
 
             AlsCol0.Width = GridLength.Auto;
             AlsCol1.Width = GridLength.Auto;
-            AlsCol2.Width = new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(ExternalLuxSlider, 0);
-            Grid.SetColumn(ExternalLuxSlider, 2);
-            Grid.SetColumnSpan(ExternalLuxSlider, 1);
+            AlsCol2.Width = GridLength.Auto;
+            AlsCol3.Width = GridLength.Auto;
+            Grid.SetRow(AlsFileToggle, 0); Grid.SetColumn(AlsFileToggle, 2);
+            Grid.SetRow(AlsResumeBtn, 0); Grid.SetColumn(AlsResumeBtn, 3);
         }
     }
 
@@ -72,18 +73,33 @@ public sealed partial class RoutinesPage : Page
         QuietStartHour.Value = s.QuietHours.StartHour;
         QuietEndHour.Value = s.QuietHours.EndHour;
         QuietMaxBrightSlider.Value = s.QuietHours.MaxBrightnessPercent;
+        QuietMaxBrightValText.Text = $"{s.QuietHours.MaxBrightnessPercent}%";
 
         AlsEnableToggle.IsOn = s.AmbientSensor.Enabled;
         AlsExternalToggle.IsOn = s.AmbientSensor.UseExternalLux;
+        AlsFileToggle.IsOn = s.AmbientSensor.WatchExternalLuxFile;
         ExternalLuxSlider.Value = s.AmbientSensor.ExternalLux;
+        ExternalLuxValText.Text = $"{(int)Math.Round(s.AmbientSensor.ExternalLux)} lux";
+        AlsSmoothSlider.Value = s.AmbientSensor.SmoothingSeconds;
+        AlsSmoothValText.Text = $"{s.AmbientSensor.SmoothingSeconds}s";
+        AlsResumeBtn.IsEnabled = engine.IsAlsManualOverridden;
+        AlsLuxReadingText.Text = engine.LatestAmbientLux.HasValue ? $"{engine.LatestAmbientLux:0} lux" : "—";
         AlsStatusText.Text = engine.HasHardwareLightSensor
-            ? $"Windows hardware light sensor detected. Latest reading: {(engine.LatestAmbientLux.HasValue ? $"{engine.LatestAmbientLux:0} lux" : "waiting")}"
-            : "No built-in Windows ambient light sensor detected — you can still drive adaptive brightness via External Lux input.";
+            ? $"Windows hardware light sensor detected · External file: {SettingsStore.ExternalLuxFilePath}"
+            : $"No built-in Windows ambient light sensor detected — use Manual External Lux or write JSON to {SettingsStore.ExternalLuxFilePath}";
 
         FocusToggleBtn.Content = engine.FocusTimer.IsRunning ? "Stop Timer" : "Start Timer";
-        FocusStatusText.Text = engine.FocusTimer.IsRunning
-            ? $"{(engine.FocusTimer.IsBreakPhase ? "Break" : "Focus")} remaining: {engine.FocusTimer.Remaining:mm\\:ss}"
-            : "Timer stopped";
+        if (engine.FocusTimer.IsRunning)
+        {
+            FocusStatusLabel.Text = $"{(engine.FocusTimer.IsBreakPhase ? "Break" : "Focus")} remaining:";
+            FocusCountdownText.Text = $"{engine.FocusTimer.Remaining:mm\\:ss}";
+            FocusCountdownText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            FocusStatusLabel.Text = "Timer stopped";
+            FocusCountdownText.Visibility = Visibility.Collapsed;
+        }
 
         RebuildSchedules();
         RebuildAppRules();
@@ -332,6 +348,7 @@ public sealed partial class RoutinesPage : Page
 
     private void OnQuietSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
+        if (QuietMaxBrightValText is not null) QuietMaxBrightValText.Text = $"{(int)QuietMaxBrightSlider.Value}%";
         if (_suppress) return;
         AppController.Current.Settings.QuietHours.MaxBrightnessPercent = (int)QuietMaxBrightSlider.Value;
         AppController.Current.Engine.NotifySettingsMutated();
@@ -343,13 +360,23 @@ public sealed partial class RoutinesPage : Page
         var als = AppController.Current.Settings.AmbientSensor;
         als.Enabled = AlsEnableToggle.IsOn;
         als.UseExternalLux = AlsExternalToggle.IsOn;
+        als.WatchExternalLuxFile = AlsFileToggle.IsOn;
         AppController.Current.Engine.NotifySettingsMutated();
     }
 
     private void OnAlsSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
+        if (ExternalLuxValText is not null) ExternalLuxValText.Text = $"{(int)Math.Round(ExternalLuxSlider.Value)} lux";
+        if (AlsSmoothValText is not null) AlsSmoothValText.Text = $"{(int)AlsSmoothSlider.Value}s";
         if (_suppress) return;
         AppController.Current.Settings.AmbientSensor.ExternalLux = ExternalLuxSlider.Value;
+        AppController.Current.Settings.AmbientSensor.SmoothingSeconds = (int)AlsSmoothSlider.Value;
         AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnAlsResumeClick(object sender, RoutedEventArgs e)
+    {
+        AppController.Current.Engine.ResumeAmbientSensor();
+        LoadAll();
     }
 }

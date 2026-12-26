@@ -45,9 +45,14 @@
 
                     <StackPanel x:Name="MasterActionsPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                         <StackPanel Width="156" VerticalAlignment="Center">
-                            <Grid>
-                                <TextBlock Text="All brightness" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock x:Name="MasterBrightText" Text="80%" FontSize="11.5" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Grid ColumnSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="38" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="All brightness" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="MasterBrightText" Grid.Column="1" Text="80%" FontSize="11.5"
+                                           Style="{StaticResource MutedTabularNumberStyle}" />
                             </Grid>
                             <Slider x:Name="MasterBrightSlider" Minimum="0" Maximum="100" Value="80" Margin="0,-4,0,-6" ValueChanged="OnMasterBrightnessChanged" />
                         </StackPanel>
@@ -61,7 +66,10 @@
             <StackPanel Spacing="10">
                 <Grid>
                     <TextBlock Text="Your lights" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                    <TextBlock x:Name="LightsSubLabel" Style="{StaticResource MutedCaptionStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <TextBlock x:Name="LightsCountNum" Text="0" Width="20" Style="{StaticResource MutedTabularNumberStyle}" />
+                        <TextBlock Text="configured" Style="{StaticResource MutedCaptionStyle}" />
+                    </StackPanel>
                 </Grid>
                 <Grid x:Name="LightsCardsGrid" ColumnSpacing="12" RowSpacing="12" />
                 <Border x:Name="EmptyLightsCard" Style="{StaticResource SurfaceCardStyle}" Visibility="Collapsed">
@@ -111,9 +119,22 @@
                             <TextBlock Text="Routines &amp; environment" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
                             <ToggleButton x:Name="HomeGameModeBtn" Content="Game Mode" Height="28" Padding="10,0" FontSize="12" HorizontalAlignment="Right" Click="OnHomeGameModeClick" />
                         </Grid>
-                        <TextBlock x:Name="FocusStatusLine" Text="Focus timer: Stopped" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock x:Name="ScheduleStatusLine" Text="Schedules: 0 active · App profiles: 0 active" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock x:Name="AmbientStatusLine" Text="Ambient sensor: Off" Style="{StaticResource MutedCaptionStyle}" />
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock x:Name="FocusStatusPrefix" Text="Focus timer: Stopped" Style="{StaticResource MutedCaptionStyle}" />
+                            <TextBlock x:Name="FocusStatusTimeNum" Text="" Width="42" Style="{StaticResource MutedTabularNumberStyle}" Visibility="Collapsed" />
+                            <TextBlock x:Name="FocusStatusSuffix" Text="left" Style="{StaticResource MutedCaptionStyle}" Visibility="Collapsed" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock Text="Schedules:" Style="{StaticResource MutedCaptionStyle}" />
+                            <TextBlock x:Name="SchedCountNum" Text="0" Width="18" Style="{StaticResource MutedTabularNumberStyle}" />
+                            <TextBlock Text="active · App profiles:" Style="{StaticResource MutedCaptionStyle}" />
+                            <TextBlock x:Name="AppRuleCountNum" Text="0" Width="18" Style="{StaticResource MutedTabularNumberStyle}" />
+                            <TextBlock Text="active" Style="{StaticResource MutedCaptionStyle}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock x:Name="AmbientStatusPrefix" Text="Ambient sensor: Off" Style="{StaticResource MutedCaptionStyle}" />
+                            <TextBlock x:Name="AmbientLuxNum" Text="" Width="58" Style="{StaticResource MutedTabularNumberStyle}" Visibility="Collapsed" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </Grid>

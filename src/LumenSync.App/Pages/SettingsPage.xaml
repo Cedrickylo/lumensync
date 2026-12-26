@@ -94,7 +94,14 @@
                                     </Grid.RowDefinitions>
                                     <ToggleSwitch x:Name="GameThrottleBleToggle" Grid.Row="0" Grid.Column="0" Header="Throttle BLE during games" Toggled="OnSettingToggled" />
                                     <ToggleSwitch x:Name="GamePauseBleToggle" Grid.Row="0" Grid.Column="1" Header="Pause BLE in games" Toggled="OnSettingToggled" />
-                                    <Slider x:Name="GameFpsSlider" Grid.Row="0" Grid.Column="2" Header="Game Sync FPS (15–60)" Minimum="15" Maximum="60" StepFrequency="5" Value="30" ValueChanged="OnGameFpsChanged" />
+                                    <StackPanel x:Name="GameFpsPanel" Grid.Row="0" Grid.Column="2" Spacing="2">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="48" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="Game Sync FPS (15–60)" FontSize="12.5" />
+                                            <TextBlock x:Name="GameFpsValText" Grid.Column="1" Text="30 FPS" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <Slider x:Name="GameFpsSlider" Minimum="15" Maximum="60" StepFrequency="5" Value="30" ValueChanged="OnGameFpsChanged" />
+                                    </StackPanel>
                                 </Grid>
                                 <TextBox x:Name="GameWhitelistBox" Header="Whitelisted game process names (comma-separated, without .exe)"
                                          PlaceholderText="cs2, valorant, cyberpunk2077, eldenring" LostFocus="OnGameWhitelistLostFocus" />
@@ -164,12 +171,33 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <ToggleSwitch x:Name="SmoothTransitionsToggle" Grid.Row="0" Grid.Column="0" Header="Smooth color &amp; power transitions" Toggled="OnSettingToggled" />
-                            <Slider x:Name="TransitionMsSlider" Grid.Row="0" Grid.Column="1" Header="Transition duration (ms)" Minimum="120" Maximum="1200" StepFrequency="40" Value="420" ValueChanged="OnComfortSliderChanged" />
+                            <StackPanel x:Name="TransitionMsPanel" Grid.Row="0" Grid.Column="1" Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Transition duration" FontSize="12.5" />
+                                    <TextBlock x:Name="TransitionMsValText" Grid.Column="1" Text="420 ms" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="TransitionMsSlider" Minimum="120" Maximum="1200" StepFrequency="40" Value="420" ValueChanged="OnComfortSliderChanged" />
+                            </StackPanel>
                         </Grid>
                         <Grid ColumnSpacing="14">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <Slider x:Name="MaxBrightCapSlider" Header="Maximum brightness ceiling (%)" Minimum="10" Maximum="100" Value="100" ValueChanged="OnComfortSliderChanged" />
-                            <Slider x:Name="MinGlowSlider" Grid.Column="1" Header="Minimum ambient glow (%)" Minimum="0" Maximum="20" Value="0" ValueChanged="OnComfortSliderChanged" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Maximum brightness ceiling" FontSize="12.5" />
+                                    <TextBlock x:Name="MaxBrightCapValText" Grid.Column="1" Text="100%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="MaxBrightCapSlider" Minimum="10" Maximum="100" Value="100" ValueChanged="OnComfortSliderChanged" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Minimum ambient glow" FontSize="12.5" />
+                                    <TextBlock x:Name="MinGlowValText" Grid.Column="1" Text="0%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="MinGlowSlider" Minimum="0" Maximum="20" Value="0" ValueChanged="OnComfortSliderChanged" />
+                            </StackPanel>
                         </Grid>
                         <Grid x:Name="ComfortRow3" ColumnSpacing="14" RowSpacing="8">
                             <Grid.ColumnDefinitions>
@@ -181,7 +209,14 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <ToggleSwitch x:Name="FlashSoftenToggle" Grid.Row="0" Grid.Column="0" Header="Soften sudden flashes" Toggled="OnSettingToggled" />
-                            <Slider x:Name="MaxChangeSlider" Grid.Row="0" Grid.Column="1" Header="Transition speed limit (RGB/sec)" Minimum="60" Maximum="600" StepFrequency="20" Value="320" ValueChanged="OnComfortSliderChanged" />
+                            <StackPanel x:Name="MaxChangePanel" Grid.Row="0" Grid.Column="1" Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="68" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Transition speed limit" FontSize="12.5" />
+                                    <TextBlock x:Name="MaxChangeValText" Grid.Column="1" Text="320 RGB/s" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="MaxChangeSlider" Minimum="60" Maximum="600" StepFrequency="20" Value="320" ValueChanged="OnComfortSliderChanged" />
+                            </StackPanel>
                         </Grid>
                     </StackPanel>
                 </Border>

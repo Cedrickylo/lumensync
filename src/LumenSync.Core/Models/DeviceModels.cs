@@ -194,6 +194,12 @@ public sealed class LightDeviceConfig
     /// <summary>Null means independent device (default for ELK-BLEDOM). Set to a SyncGroup ID to link devices together.</summary>
     public string? SyncGroupId { get; set; }
 
+    /// <summary>
+    /// Manual sync timing offset in milliseconds (-500..+500 ms) applied when linked in a Sync Group
+    /// so users can compensate for USB vs Bluetooth latency differences.
+    /// </summary>
+    public int GroupSyncOffsetMs { get; set; } = 0;
+
     public LightingMode Mode { get; set; } = LightingMode.Color;
     public DeviceCalibration Calibration { get; set; } = new();
     public ModeTuningSet Tuning { get; set; } = new();
@@ -238,6 +244,7 @@ public sealed class LightDeviceSnapshot
     public int LedCount { get; init; }
     public StripSidesCoverage Sides { get; init; } = StripSidesCoverage.ThreeSidesArch;
     public string? SyncGroupId { get; init; }
+    public int GroupSyncOffsetMs { get; init; }
     public LightingMode Mode { get; init; }
     public double FramesPerSecond { get; init; }
     public ConnectionTelemetry Telemetry { get; init; } = new();

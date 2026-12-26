@@ -136,12 +136,15 @@ public sealed class AudioFftAnalyzer
 
     public static void RenderMusic(AudioAnalysisFrame audio, MusicModeSettings settings, double timeSeconds, Span<RgbColor> leds)
     {
-        RgbColor.TryParseHex(settings.PrimaryHex, out var primary);
-        RgbColor.TryParseHex(settings.SecondaryHex, out var secondary);
-        RgbColor.TryParseHex(settings.BeatAccentHex, out var accent);
+        if (!RgbColor.TryParseHex(settings.PrimaryHex, out var primary)) primary = new RgbColor(59, 130, 246);
+        if (!RgbColor.TryParseHex(settings.SecondaryHex, out var secondary)) secondary = new RgbColor(249, 115, 22);
+        if (!RgbColor.TryParseHex(settings.BeatAccentHex, out var accent)) accent = RgbColor.White;
 
         int n = leds.Length;
         if (n == 0) return;
+
+        Span<RgbColor> baseColors = n <= 128 ? stackalloc RgbColor[n] : new RgbColor[n];
+        ResolveMusicBaseColors(audio, settings, primary, secondary, timeSeconds, baseColors);
 
         switch (settings.Style)
         {
@@ -155,17 +158,30 @@ public sealed class AudioFftAnalyzer
                     double pos = i * invN;
                     int band = Math.Clamp((int)(pos * maxBand), 0, maxBand);
                     double energy = audio.SpectrumBands[band];
-                    var baseCol = RgbColor.Lerp(primary, secondary, pos);
-                    var beatMix = RgbColor.Lerp(baseCol, accent, beatWeight);
+                    var beatMix = RgbColor.Lerp(baseColors[i], accent, beatWeight);
                     leds[i] = beatMix.Scale(Math.Clamp(energy + beatFloor, 0.03, 1.0));
                 }
                 break;
 
             case MusicVisualStyle.Bass:
-                var bassCol = RgbColor.Lerp(primary, secondary, audio.BassEnergy);
-                bassCol = RgbColor.Lerp(bassCol, accent, audio.BeatIntensity * settings.BeatResponse * 0.65);
-                double intensity = Math.Clamp(audio.BassEnergy * 0.85 + audio.BeatIntensity * 0.35, 0.04, 1.0);
-                leds.Fill(bassCol.Scale(intensity));
+                {
+                    double intensity = Math.Clamp(audio.BassEnergy * 0.85 + audio.BeatIntensity * 0.35, 0.04, 1.0);
+                    double accentMix = audio.BeatIntensity * settings.BeatResponse * 0.65;
+                    if (settings.ColorSource == MusicColorSource.CustomColors)
+                    {
+                        var bassCol = RgbColor.Lerp(primary, secondary, audio.BassEnergy);
+                        bassCol = RgbColor.Lerp(bassCol, accent, accentMix);
+                        leds.Fill(bassCol.Scale(intensity));
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            var col = RgbColor.Lerp(baseColors[i], accent, accentMix);
+                            leds[i] = col.Scale(intensity);
+                        }
+                    }
+                }
                 break;
 
             case MusicVisualStyle.Level:
@@ -176,7 +192,9 @@ public sealed class AudioFftAnalyzer
                 {
                     double dist = Math.Abs(i - center) * invCenter;
                     bool active = dist <= audio.RmsLevel;
-                    var col = RgbColor.Lerp(primary, secondary, dist);
+                    var col = settings.ColorSource == MusicColorSource.CustomColors
+                        ? RgbColor.Lerp(primary, secondary, dist)
+                        : baseColors[i];
                     leds[i] = active
                         ? RgbColor.Lerp(col, accent, levelBeat)
                         : col.Scale(0.05);
@@ -193,9 +211,103 @@ public sealed class AudioFftAnalyzer
                     double t = i * invLen;
                     double wave = 0.5 + 0.5 * Math.Sin((t * 4.0 - timeTerm) * Math.PI);
                     double amp = Math.Clamp(rmsScale * wave + waveBeat, 0.04, 1.0);
-                    leds[i] = RgbColor.Lerp(primary, secondary, wave).Scale(amp);
+                    var col = settings.ColorSource == MusicColorSource.CustomColors
+                        ? RgbColor.Lerp(primary, secondary, wave)
+                        : baseColors[i];
+                    leds[i] = col.Scale(amp);
                 }
                 break;
+
+            case MusicVisualStyle.BeatFlash:
+                {
+                    double flash = Math.Clamp(audio.BeatIntensity * (0.65 + settings.BeatResponse * 0.35), 0.0, 1.0);
+                    double floor = Math.Clamp(0.14 + audio.RmsLevel * 0.55 + flash * 0.55, 0.06, 1.0);
+                    for (int i = 0; i < n; i++)
+                    {
+                        var col = RgbColor.Lerp(baseColors[i], accent, flash * 0.55);
+                        leds[i] = col.Scale(floor);
+                    }
+                }
+                break;
+
+            case MusicVisualStyle.Sparkle:
+                {
+                    double highBoost = Math.Clamp(audio.HighEnergy * 1.15 + audio.BeatIntensity * 0.45, 0.0, 1.0);
+                    double baseGlow = Math.Clamp(0.12 + audio.RmsLevel * 0.52, 0.05, 0.72);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double phase = Math.Sin((i * 1.93 + timeSeconds * (5.5 + audio.MidEnergy * 6.0)) * Math.PI);
+                        double glint = Math.Pow(0.5 + 0.5 * phase, 5.0) * highBoost;
+                        var col = RgbColor.Lerp(baseColors[i].Scale(baseGlow), accent, Math.Clamp(glint * 1.4, 0.0, 1.0));
+                        leds[i] = col;
+                    }
+                }
+                break;
+        }
+    }
+
+    private static void ResolveMusicBaseColors(
+        AudioAnalysisFrame audio,
+        MusicModeSettings settings,
+        RgbColor primary,
+        RgbColor secondary,
+        double timeSeconds,
+        Span<RgbColor> dst)
+    {
+        int n = dst.Length;
+        if (settings.ColorSource == MusicColorSource.BuiltInEffect)
+        {
+            var palette = settings.PaletteHex is { Count: > 0 }
+                ? settings.PaletteHex
+                : new List<string> { settings.PrimaryHex, settings.SecondaryHex };
+            var fxSettings = new EffectModeSettings
+            {
+                Effect = settings.ReactiveEffect,
+                Speed = 0.45 + audio.BassEnergy * 0.85 + audio.BeatIntensity * 0.35,
+                Scale = 1.0,
+                PaletteHex = palette
+            };
+            EffectRenderer.RenderBuiltInEffect(fxSettings, timeSeconds, dst);
+            return;
+        }
+
+        if (settings.ColorSource == MusicColorSource.Palette && settings.PaletteHex is { Count: > 0 })
+        {
+            Span<RgbColor> pal = settings.PaletteHex.Count <= 32
+                ? stackalloc RgbColor[settings.PaletteHex.Count]
+                : new RgbColor[settings.PaletteHex.Count];
+            int count = 0;
+            foreach (var hex in settings.PaletteHex)
+            {
+                if (RgbColor.TryParseHex(hex, out var c) && count < pal.Length) pal[count++] = c;
+            }
+            if (count > 0)
+            {
+                double invN = 1.0 / Math.Max(1, n - 1);
+                for (int i = 0; i < n; i++)
+                {
+                    double u = n == 1 ? (audio.BassEnergy * 0.8) : i * invN;
+                    if (count == 1)
+                    {
+                        dst[i] = pal[0];
+                    }
+                    else
+                    {
+                        double scaled = Math.Clamp(u, 0.0, 0.999999) * count;
+                        int i0 = (int)Math.Floor(scaled) % count;
+                        int i1 = (i0 + 1) % count;
+                        dst[i] = RgbColor.Lerp(pal[i0], pal[i1], scaled - Math.Floor(scaled));
+                    }
+                }
+                return;
+            }
+        }
+
+        double inv = 1.0 / Math.Max(1, n - 1);
+        for (int i = 0; i < n; i++)
+        {
+            double t = n == 1 ? audio.MidEnergy : i * inv;
+            dst[i] = RgbColor.Lerp(primary, secondary, t);
         }
     }
 

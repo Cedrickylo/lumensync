@@ -17,7 +17,7 @@
         <Grid x:Name="ControlLayoutGrid">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition x:Name="InspectorCol" Width="304" />
+                <ColumnDefinition x:Name="InspectorCol" Width="312" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition x:Name="PrimaryRow" Height="*" />
@@ -63,7 +63,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- DynamicLight 5-Segment Mode Pill Bar + More Modes Dropdown -->
+                    <!-- DynamicLight 5-Segment Mode Pill Bar + More Modes Dropdown (with Active Visual Cue!) -->
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -85,7 +85,7 @@
                                 <ToggleButton x:Name="ModeBtnMusic" Grid.Column="2" Tag="Music" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Music Reactive">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE8D6;" FontSize="13" /><TextBlock x:Name="ModeLblMusic" Text="Music" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
-                                <ToggleButton x:Name="ModeBtnBlend" Grid.Column="3" Tag="Blend" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Blend">
+                                <ToggleButton x:Name="ModeBtnBlend" Grid.Column="3" Tag="Blend" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Blend (Screen + Audio)">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE81E;" FontSize="13" /><TextBlock x:Name="ModeLblBlend" Text="Blend" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
                                 <ToggleButton x:Name="ModeBtnEffects" Grid.Column="4" Tag="Effects" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Effects">
@@ -94,15 +94,26 @@
                             </Grid>
                         </Border>
 
-                        <DropDownButton Grid.Column="1" Content="More" Height="42">
+                        <DropDownButton x:Name="MoreModeDropDownBtn" Grid.Column="1" Height="42" MinWidth="84" Padding="10,0">
+                            <DropDownButton.Content>
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <Ellipse x:Name="MoreActiveDot" Width="6" Height="6" Visibility="Collapsed" />
+                                    <TextBlock x:Name="MoreBtnLabel" Text="More" FontSize="12.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </DropDownButton.Content>
                             <DropDownButton.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                    <MenuFlyoutItem Text="Studio Composition (Layers &amp; Zones)" Tag="Studio" Click="OnExtraModeClick" />
-                                    <MenuFlyoutItem Text="RGB Sequence Replay" Tag="Replay" Click="OnExtraModeClick" />
-                                    <MenuFlyoutItem Text="ELK-BLEDOM Hardware Effects (0% CPU)" Tag="BleHardwareEffect" Click="OnExtraModeClick" />
+                                <MenuFlyout x:Name="MoreModesFlyout" Placement="BottomEdgeAlignedRight">
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemGradient" Text="Static Gradient" Tag="Gradient" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemDualZone" Text="Split / Dual-Tone" Tag="DualZone" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemReading" Text="Focus &amp; Reading Light" Tag="ReadingLight" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemNightlight" Text="Nightlight &amp; Sleep Fade" Tag="Nightlight" Click="OnExtraModeClick" />
                                     <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="Circadian Day-to-Night Kelvin" Tag="Circadian" Click="OnExtraModeClick" />
-                                    <MenuFlyoutItem Text="PC Load / Thermal Glow" Tag="PcLoad" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemStudio" Text="Studio Composition (Layers &amp; Zones)" Tag="Studio" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemReplay" Text="RGB Sequence Replay" Tag="Replay" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemBleFx" Text="ELK-BLEDOM Hardware Effects (0% CPU)" Tag="BleHardwareEffect" Click="OnExtraModeClick" />
+                                    <MenuFlyoutSeparator />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemCircadian" Text="Circadian Day-to-Night Kelvin" Tag="Circadian" Click="OnExtraModeClick" />
+                                    <ToggleMenuFlyoutItem x:Name="MoreItemPcLoad" Text="PC Load / Thermal Glow" Tag="PcLoad" Click="OnExtraModeClick" />
                                 </MenuFlyout>
                             </DropDownButton.Flyout>
                         </DropDownButton>
@@ -123,9 +134,14 @@
                             <Viewbox Stretch="Uniform" MaxHeight="186" HorizontalAlignment="Center">
                                 <Grid Width="380" Height="186">
                                     <Canvas x:Name="PreviewPerimeterCanvas" Width="380" Height="186" />
-                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="3" Margin="0,-10,0,0" MaxWidth="260">
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="3" Margin="0,-10,0,0" MaxWidth="270">
                                         <TextBlock x:Name="PreviewCenterTitle" Text="Color" FontSize="16" FontWeight="SemiBold" Foreground="#F1F5F9" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock x:Name="PreviewCenterSub" Text="No output" FontSize="12" Foreground="#94A3B8" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="5">
+                                            <TextBlock x:Name="PreviewCenterDevice" Text="No output" FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" MaxWidth="180" />
+                                            <TextBlock x:Name="PreviewCenterSep" Text="·" FontSize="12" Foreground="#64748B" Visibility="Collapsed" />
+                                            <TextBlock x:Name="PreviewCenterFps" Text="" FontSize="12" Foreground="#94A3B8" MinWidth="46"
+                                                       Typography.NumeralAlignment="Tabular" TextAlignment="Left" Visibility="Collapsed" />
+                                        </StackPanel>
                                     </StackPanel>
                                     <StackPanel VerticalAlignment="Bottom" HorizontalAlignment="Center" Spacing="0" Margin="0,0,0,2">
                                         <Border Width="12" Height="16" Background="#2B303C" HorizontalAlignment="Center" CornerRadius="1" />
@@ -138,39 +154,21 @@
                                 <Grid x:Name="LinearLedStrip" HorizontalAlignment="Stretch" Height="10" ColumnSpacing="2" />
                                 <Grid ColumnSpacing="10">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="LedRangeCaption" Text="LED 01 → 65" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="LedRangeCaption" Text="LED 01 → 65" FontSize="11.5" Foreground="#64748B"
+                                               Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Grid.Column="1" Text="Generated output" FontSize="11.5" Foreground="#64748B" HorizontalAlignment="Right" />
                                 </Grid>
                             </StackPanel>
                         </StackPanel>
                     </Border>
 
-                    <!-- Effects Cards -->
+                    <!-- Effects Cards (12 Built-in Effects in a clean responsive grid with active selection cue!) -->
                     <StackPanel x:Name="EffectCardsSection" Spacing="10" Visibility="Collapsed">
                         <Grid>
-                            <TextBlock Text="Effects" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                            <TextBlock Text="Effects (12)" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                             <HyperlinkButton Content="Open Studio editor" HorizontalAlignment="Right" Click="OnOpenStudioInlineClick" />
                         </Grid>
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Button Tag="ColorFlow" Click="OnEffectCardClick" HorizontalAlignment="Stretch" Padding="8,10" CornerRadius="8">
-                                <StackPanel Spacing="6"><Border Height="6" CornerRadius="3"><Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#EF4444" Offset="0" /><GradientStop Color="#22C55E" Offset="0.5" /><GradientStop Color="#3B82F6" Offset="1" /></LinearGradientBrush></Border.Background></Border><TextBlock Text="Flow" FontSize="11.5" HorizontalAlignment="Center" /></StackPanel>
-                            </Button>
-                            <Button Grid.Column="1" Tag="Aurora" Click="OnEffectCardClick" HorizontalAlignment="Stretch" Padding="8,10" CornerRadius="8">
-                                <StackPanel Spacing="6"><Border Height="6" CornerRadius="3"><Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#14B8A6" Offset="0" /><GradientStop Color="#6366F1" Offset="0.6" /><GradientStop Color="#EC4899" Offset="1" /></LinearGradientBrush></Border.Background></Border><TextBlock Text="Aurora" FontSize="11.5" HorizontalAlignment="Center" /></StackPanel>
-                            </Button>
-                            <Button Grid.Column="2" Tag="Breathe" Click="OnEffectCardClick" HorizontalAlignment="Stretch" Padding="8,10" CornerRadius="8">
-                                <StackPanel Spacing="6"><Border Height="6" CornerRadius="3"><Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#38BDF8" Offset="0" /><GradientStop Color="#818CF8" Offset="1" /></LinearGradientBrush></Border.Background></Border><TextBlock Text="Breathe" FontSize="11.5" HorizontalAlignment="Center" /></StackPanel>
-                            </Button>
-                            <Button Grid.Column="3" Tag="Comet" Click="OnEffectCardClick" HorizontalAlignment="Stretch" Padding="8,10" CornerRadius="8">
-                                <StackPanel Spacing="6"><Border Height="6" CornerRadius="3"><Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#1E293B" Offset="0" /><GradientStop Color="#38BDF8" Offset="0.8" /><GradientStop Color="#FFFFFF" Offset="1" /></LinearGradientBrush></Border.Background></Border><TextBlock Text="Comet" FontSize="11.5" HorizontalAlignment="Center" /></StackPanel>
-                            </Button>
-                            <Button Grid.Column="4" Tag="Ember" Click="OnEffectCardClick" HorizontalAlignment="Stretch" Padding="8,10" CornerRadius="8">
-                                <StackPanel Spacing="6"><Border Height="6" CornerRadius="3"><Border.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5"><GradientStop Color="#7C2D12" Offset="0" /><GradientStop Color="#EA580C" Offset="0.6" /><GradientStop Color="#FDBA74" Offset="1" /></LinearGradientBrush></Border.Background></Border><TextBlock Text="Ember" FontSize="11.5" HorizontalAlignment="Center" /></StackPanel>
-                            </Button>
-                        </Grid>
+                        <Grid x:Name="EffectCardsGrid" ColumnSpacing="8" RowSpacing="8" />
                     </StackPanel>
 
                     <!-- Quick Color Swatches + Desktop Eyedropper -->
@@ -234,7 +232,14 @@
                                          LostFocus="OnColorHexLostFocus" />
                             </Grid>
                             <ToggleSwitch x:Name="WhiteTempToggle" Header="White temperature" OnContent="Kelvin" OffContent="RGB" Toggled="OnColorSettingChanged" />
-                            <Slider x:Name="KelvinSlider" Header="Kelvin (1800K – 10000K)" Minimum="1800" Maximum="10000" StepFrequency="100" Value="4500" ValueChanged="OnColorSliderChanged" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Kelvin (1800K – 10000K)" FontSize="12.5" />
+                                    <TextBlock x:Name="KelvinValText" Grid.Column="1" Text="4500K" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="KelvinSlider" Minimum="1800" Maximum="10000" StepFrequency="100" Value="4500" ValueChanged="OnColorSliderChanged" />
+                            </StackPanel>
                             <Expander Header="Advanced (Bias lighting)">
                                 <StackPanel Spacing="10">
                                     <Slider x:Name="BiasGainR" Header="Red gain (0–200%)" Minimum="0" Maximum="2.0" StepFrequency="0.02" Value="1.0" ValueChanged="OnColorSliderChanged" />
@@ -263,7 +268,14 @@
                             <ToggleSwitch x:Name="BlackBarToggle" Header="Exclude black bars" Toggled="OnScreenSettingChanged" />
                             <Expander Header="Advanced">
                                 <StackPanel Spacing="10">
-                                    <Slider x:Name="ScreenFpsSlider" Header="Target FPS (10–60)" Minimum="10" Maximum="60" StepFrequency="5" Value="30" ValueChanged="OnScreenSliderChanged" />
+                                    <StackPanel Spacing="2">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="48" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="Target FPS (10–60)" FontSize="12.5" />
+                                            <TextBlock x:Name="ScreenFpsValText" Grid.Column="1" Text="30 FPS" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <Slider x:Name="ScreenFpsSlider" Minimum="10" Maximum="60" StepFrequency="5" Value="30" ValueChanged="OnScreenSliderChanged" />
+                                    </StackPanel>
                                     <Slider x:Name="ScreenSaturationSlider" Header="Saturation" Minimum="0.4" Maximum="2.2" StepFrequency="0.05" Value="1.25" ValueChanged="OnScreenSliderChanged" />
                                     <Slider x:Name="ScreenGammaSlider" Header="Gamma" Minimum="0.5" Maximum="2.4" StepFrequency="0.05" Value="1.15" ValueChanged="OnScreenSliderChanged" />
                                     <ComboBox x:Name="BleSamplingCombo" Header="ELK-BLEDOM sample mode" HorizontalAlignment="Stretch" SelectionChanged="OnBleSamplingChanged">
@@ -283,7 +295,7 @@
                             </Expander>
                         </StackPanel>
 
-                        <!-- MUSIC INSPECTOR -->
+                        <!-- MUSIC INSPECTOR (with Color, Palette & Reactive Effect Choice!) -->
                         <StackPanel x:Name="InspMusic" Spacing="12" Visibility="Collapsed">
                             <ComboBox x:Name="AudioSourceCombo" Header="Audio source" HorizontalAlignment="Stretch" SelectionChanged="OnMusicSettingChanged">
                                 <ComboBoxItem Content="System audio (loopback)" Tag="SystemLoopback" />
@@ -294,7 +306,45 @@
                                 <ComboBoxItem Content="Bass pulse" Tag="Bass" />
                                 <ComboBoxItem Content="Level meter" Tag="Level" />
                                 <ComboBoxItem Content="Audio wave" Tag="Wave" />
+                                <ComboBoxItem Content="Beat flash" Tag="BeatFlash" />
+                                <ComboBoxItem Content="High-freq sparkle" Tag="Sparkle" />
                             </ComboBox>
+                            <ComboBox x:Name="MusicColorSourceCombo" Header="Color &amp; effect style" HorizontalAlignment="Stretch" SelectionChanged="OnMusicColorSourceChanged">
+                                <ComboBoxItem Content="Custom colors" Tag="CustomColors" />
+                                <ComboBoxItem Content="Color palette" Tag="Palette" />
+                                <ComboBoxItem Content="Reactive effect" Tag="BuiltInEffect" />
+                            </ComboBox>
+
+                            <!-- Music Custom Colors -->
+                            <StackPanel x:Name="MusicCustomColorsPanel" Spacing="8">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Primary" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="MusicPrimarySwatchBtn" Grid.Column="1" Width="32" Height="28" Padding="0" CornerRadius="6" Click="OnPickMusicColorClick" Tag="Primary" ToolTipService.ToolTip="Pick primary color" />
+                                    <TextBox x:Name="MusicPrimaryHexBox" Grid.Column="2" PlaceholderText="#3B82F6" MaxLength="9" LostFocus="OnMusicHexLostFocus" Tag="Primary" />
+                                </Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Secondary" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="MusicSecondarySwatchBtn" Grid.Column="1" Width="32" Height="28" Padding="0" CornerRadius="6" Click="OnPickMusicColorClick" Tag="Secondary" ToolTipService.ToolTip="Pick secondary color" />
+                                    <TextBox x:Name="MusicSecondaryHexBox" Grid.Column="2" PlaceholderText="#F97316" MaxLength="9" LostFocus="OnMusicHexLostFocus" Tag="Secondary" />
+                                </Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Beat accent" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="MusicAccentSwatchBtn" Grid.Column="1" Width="32" Height="28" Padding="0" CornerRadius="6" Click="OnPickMusicColorClick" Tag="Accent" ToolTipService.ToolTip="Pick beat flash accent color" />
+                                    <TextBox x:Name="MusicAccentHexBox" Grid.Column="2" PlaceholderText="#FFFFFF" MaxLength="9" LostFocus="OnMusicHexLostFocus" Tag="Accent" />
+                                </Grid>
+                            </StackPanel>
+
+                            <!-- Music Reactive Effect Picker -->
+                            <ComboBox x:Name="MusicReactiveEffectCombo" Header="Reactive effect" HorizontalAlignment="Stretch"
+                                      SelectionChanged="OnMusicReactiveEffectChanged" Visibility="Collapsed" />
+
+                            <!-- Music Palette Picker (used by Palette & Reactive Effect modes) -->
+                            <ComboBox x:Name="MusicPaletteCombo" Header="Music color palette" HorizontalAlignment="Stretch"
+                                      SelectionChanged="OnMusicPaletteChanged" Visibility="Collapsed" />
+
                             <Slider x:Name="MusicBeatSlider" Header="Beat sensitivity" Minimum="0" Maximum="1.0" StepFrequency="0.05" Value="0.65" ValueChanged="OnMusicSliderChanged" />
                             <Expander Header="Advanced (Audio tuning)">
                                 <StackPanel Spacing="10">
@@ -307,8 +357,23 @@
 
                         <!-- BLEND INSPECTOR -->
                         <StackPanel x:Name="InspBlend" Spacing="12" Visibility="Collapsed">
-                            <Slider x:Name="BlendAudioDepthSlider" Header="Audio brightness reactivity" Minimum="0" Maximum="1.0" StepFrequency="0.05" Value="0.60" ValueChanged="OnBlendSliderChanged" />
-                            <Slider x:Name="BlendWeightSlider" Header="Screen color weight" Minimum="0.1" Maximum="1.0" StepFrequency="0.05" Value="0.75" ValueChanged="OnBlendSliderChanged" />
+                            <TextBlock Text="Combines your live screen colors with audio-reactive brightness and music color accents." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Audio brightness reactivity" FontSize="12.5" />
+                                    <TextBlock x:Name="BlendAudioValText" Grid.Column="1" Text="60%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="BlendAudioDepthSlider" Minimum="0" Maximum="1.0" StepFrequency="0.05" Value="0.60" ValueChanged="OnBlendSliderChanged" />
+                            </StackPanel>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Screen color weight" FontSize="12.5" />
+                                    <TextBlock x:Name="BlendWeightValText" Grid.Column="1" Text="75%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="BlendWeightSlider" Minimum="0.1" Maximum="1.0" StepFrequency="0.05" Value="0.75" ValueChanged="OnBlendSliderChanged" />
+                            </StackPanel>
                             <Expander Header="Advanced">
                                 <StackPanel Spacing="10">
                                     <ToggleSwitch x:Name="BlendFallbackToggle" Header="Keep running if one source fails" IsOn="True" Toggled="OnBlendSettingChanged" />
@@ -332,16 +397,139 @@
                             </Expander>
                         </StackPanel>
 
+                        <!-- STATIC GRADIENT INSPECTOR -->
+                        <StackPanel x:Name="InspGradient" Spacing="12" Visibility="Collapsed">
+                            <TextBlock Text="Paints a calm, non-moving multi-color gradient smoothly across your strip." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <ComboBox x:Name="GradientPaletteCombo" Header="Color palette" HorizontalAlignment="Stretch" SelectionChanged="OnGradientPaletteChanged" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Position shift" FontSize="12.5" />
+                                    <TextBlock x:Name="GradientOffsetValText" Grid.Column="1" Text="0%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="GradientOffsetSlider" Minimum="0" Maximum="1.0" StepFrequency="0.02" Value="0" ValueChanged="OnGradientChanged" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="GradientReverseToggle" Header="Reverse gradient order" Toggled="OnGradientToggled" />
+                            <ToggleSwitch x:Name="GradientWrapToggle" Header="Seamless perimeter wrap" Toggled="OnGradientToggled" />
+                        </StackPanel>
+
+                        <!-- SPLIT / DUAL-TONE INSPECTOR -->
+                        <StackPanel x:Name="InspDualZone" Spacing="12" Visibility="Collapsed">
+                            <TextBlock Text="Splits your light into two independent color halves with adjustable feathering." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="66" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <TextBlock Text="Color A" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                                <Button x:Name="DualZonePrimarySwatchBtn" Grid.Column="1" Width="32" Height="28" Padding="0" CornerRadius="6" Click="OnPickDualZoneColorClick" Tag="Primary" />
+                                <TextBox x:Name="DualZonePrimaryHexBox" Grid.Column="2" PlaceholderText="#06B6D4" MaxLength="9" LostFocus="OnDualZoneHexLostFocus" Tag="Primary" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="66" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <TextBlock Text="Color B" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                                <Button x:Name="DualZoneSecondarySwatchBtn" Grid.Column="1" Width="32" Height="28" Padding="0" CornerRadius="6" Click="OnPickDualZoneColorClick" Tag="Secondary" />
+                                <TextBox x:Name="DualZoneSecondaryHexBox" Grid.Column="2" PlaceholderText="#EC4899" MaxLength="9" LostFocus="OnDualZoneHexLostFocus" Tag="Secondary" />
+                            </Grid>
+                            <ComboBox x:Name="DualZoneLayoutCombo" Header="Split orientation" HorizontalAlignment="Stretch" SelectionChanged="OnDualZoneLayoutChanged">
+                                <ComboBoxItem Content="Left / Right along strip" Tag="LeftRight" />
+                                <ComboBoxItem Content="Top edge vs Sides" Tag="TopSides" />
+                            </ComboBox>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Split point" FontSize="12.5" />
+                                    <TextBlock x:Name="DualZoneSplitValText" Grid.Column="1" Text="50%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="DualZoneSplitSlider" Minimum="0.1" Maximum="0.9" StepFrequency="0.02" Value="0.5" ValueChanged="OnDualZoneSliderChanged" />
+                            </StackPanel>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Blend softness" FontSize="12.5" />
+                                    <TextBlock x:Name="DualZoneFeatherValText" Grid.Column="1" Text="14%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="DualZoneFeatherSlider" Minimum="0" Maximum="0.5" StepFrequency="0.02" Value="0.14" ValueChanged="OnDualZoneSliderChanged" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- FOCUS & READING LIGHT INSPECTOR -->
+                        <StackPanel x:Name="InspReading" Spacing="12" Visibility="Collapsed">
+                            <TextBlock Text="Eye-comfort white bias presets tuned for reading, studying, and color-accurate desk work." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <Grid ColumnSpacing="6" RowSpacing="6">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <Button Content="Warm 3000K" Tag="3000" HorizontalAlignment="Stretch" Click="OnReadingPresetClick" />
+                                <Button Grid.Column="1" Content="Neutral 4500K" Tag="4500" HorizontalAlignment="Stretch" Click="OnReadingPresetClick" />
+                                <Button Grid.Row="1" Content="Daylight 5600K" Tag="5600" HorizontalAlignment="Stretch" Click="OnReadingPresetClick" />
+                                <Button Grid.Row="1" Grid.Column="1" Content="True D65 6500K" Tag="6500" HorizontalAlignment="Stretch" Click="OnReadingPresetClick" />
+                            </Grid>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Color temperature" FontSize="12.5" />
+                                    <TextBlock x:Name="ReadingKelvinValText" Grid.Column="1" Text="4500K" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="ReadingKelvinSlider" Minimum="2700" Maximum="6500" StepFrequency="100" Value="4500" ValueChanged="OnReadingSliderChanged" />
+                            </StackPanel>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Center focus emphasis" FontSize="12.5" />
+                                    <TextBlock x:Name="ReadingFocusValText" Grid.Column="1" Text="15%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="ReadingFocusSlider" Minimum="0" Maximum="0.4" StepFrequency="0.02" Value="0.15" ValueChanged="OnReadingSliderChanged" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="ReadingWarmEdgeToggle" Header="Warm edge softening" IsOn="True" Toggled="OnReadingToggled" />
+                        </StackPanel>
+
+                        <!-- NIGHTLIGHT & SLEEP FADE INSPECTOR -->
+                        <StackPanel x:Name="InspNightlight" Spacing="12" Visibility="Collapsed">
+                            <TextBlock Text="Low-glare amber/red glow designed for late-night comfort with an optional sleep fade-out." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Width="32" Height="26" Padding="0" CornerRadius="6" Background="#FF6B1A" Tag="#FF6B1A" Click="OnNightlightPresetClick" ToolTipService.ToolTip="Deep Amber" />
+                                <Button Width="32" Height="26" Padding="0" CornerRadius="6" Background="#DC2626" Tag="#DC2626" Click="OnNightlightPresetClick" ToolTipService.ToolTip="Red Sleep Safe" />
+                                <Button Width="32" Height="26" Padding="0" CornerRadius="6" Background="#FF9234" Tag="#FF9234" Click="OnNightlightPresetClick" ToolTipService.ToolTip="Warm Candle" />
+                                <Button Width="32" Height="26" Padding="0" CornerRadius="6" Background="#FFB07C" Tag="#FFB07C" Click="OnNightlightPresetClick" ToolTipService.ToolTip="Soft Peach" />
+                            </StackPanel>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Night brightness" FontSize="12.5" />
+                                    <TextBlock x:Name="NightlightBrightValText" Grid.Column="1" Text="14%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="NightlightBrightSlider" Minimum="1" Maximum="35" StepFrequency="1" Value="14" ValueChanged="OnNightlightChanged" />
+                            </StackPanel>
+                            <ComboBox x:Name="NightlightFadeCombo" Header="Auto sleep fade-out" HorizontalAlignment="Stretch" SelectionChanged="OnNightlightFadeChanged">
+                                <ComboBoxItem Content="Stay on (no timer)" Tag="0" />
+                                <ComboBoxItem Content="Fade out over 15 min" Tag="15" />
+                                <ComboBoxItem Content="Fade out over 30 min" Tag="30" />
+                                <ComboBoxItem Content="Fade out over 45 min" Tag="45" />
+                                <ComboBoxItem Content="Fade out over 60 min" Tag="60" />
+                                <ComboBoxItem Content="Fade out over 90 min" Tag="90" />
+                            </ComboBox>
+                            <ToggleSwitch x:Name="NightlightPulseToggle" Header="Gentle breathing pulse" Toggled="OnNightlightToggled" />
+                        </StackPanel>
+
                         <!-- BLE HARDWARE FX INSPECTOR -->
                         <StackPanel x:Name="InspBleFx" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="Runs natively on the ELK-BLEDOM controller chip (0% PC CPU)." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                             <ComboBox x:Name="BleHardwareEffectCombo" Header="Hardware pattern" HorizontalAlignment="Stretch" SelectionChanged="OnBleHardwareEffectChanged" />
-                            <Slider x:Name="BleHardwareSpeedSlider" Header="Controller speed" Minimum="0" Maximum="100" Value="50" ValueChanged="OnBleHardwareSpeedChanged" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Controller speed" FontSize="12.5" />
+                                    <TextBlock x:Name="BleFxSpeedValText" Grid.Column="1" Text="50%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="BleHardwareSpeedSlider" Minimum="0" Maximum="100" Value="50" ValueChanged="OnBleHardwareSpeedChanged" />
+                            </StackPanel>
                         </StackPanel>
 
                         <!-- REPLAY INSPECTOR -->
                         <StackPanel x:Name="InspReplay" Spacing="12" Visibility="Collapsed">
                             <Button x:Name="RecordSeqButton" Content="Start 60s recording" HorizontalAlignment="Stretch" Click="OnToggleRecordSequenceClick" />
+                            <StackPanel x:Name="RecordLiveRow" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
+                                <TextBlock Text="Recording:" Style="{StaticResource MutedCaptionStyle}" />
+                                <TextBlock x:Name="RecordElapsedText" Text="0.0s" Width="40" Style="{StaticResource MutedTabularNumberStyle}" />
+                                <TextBlock Text="/ 60.0s" Style="{StaticResource MutedCaptionStyle}" />
+                            </StackPanel>
                             <TextBlock x:Name="RecordStatusText" Style="{StaticResource MutedCaptionStyle}" Text="Records LED colors only." TextWrapping="Wrap" />
                             <ComboBox x:Name="SavedSequenceCombo" Header="Saved sequences" HorizontalAlignment="Stretch" SelectionChanged="OnReplaySettingChanged" />
                             <Expander Header="Advanced">
@@ -356,8 +544,22 @@
                         <!-- CIRCADIAN INSPECTOR -->
                         <StackPanel x:Name="InspCircadian" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="Smoothly shifts color temperature and brightness from daylight to warm evening automatically." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                            <Slider x:Name="CircDayKelvin" Header="Daytime Kelvin" Minimum="3500" Maximum="7500" StepFrequency="100" Value="5600" ValueChanged="OnCircadianChanged" />
-                            <Slider x:Name="CircNightKelvin" Header="Nighttime Kelvin" Minimum="1800" Maximum="4500" StepFrequency="100" Value="2700" ValueChanged="OnCircadianChanged" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Daytime Kelvin" FontSize="12.5" />
+                                    <TextBlock x:Name="CircDayValText" Grid.Column="1" Text="5600K" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="CircDayKelvin" Minimum="3500" Maximum="7500" StepFrequency="100" Value="5600" ValueChanged="OnCircadianChanged" />
+                            </StackPanel>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Nighttime Kelvin" FontSize="12.5" />
+                                    <TextBlock x:Name="CircNightValText" Grid.Column="1" Text="2700K" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="CircNightKelvin" Minimum="1800" Maximum="4500" StepFrequency="100" Value="2700" ValueChanged="OnCircadianChanged" />
+                            </StackPanel>
                             <Expander Header="Advanced (Brightness)">
                                 <StackPanel Spacing="10">
                                     <Slider x:Name="CircDayBright" Header="Daytime brightness (%)" Minimum="20" Maximum="100" Value="85" ValueChanged="OnCircadianChanged" />
@@ -366,9 +568,17 @@
                             </Expander>
                         </StackPanel>
 
-                        <!-- PC LOAD INSPECTOR -->
+                        <!-- PC LOAD INSPECTOR (Non-jittering fixed-width CPU & RAM readouts!) -->
                         <StackPanel x:Name="InspPcLoad" Spacing="12" Visibility="Collapsed">
-                            <TextBlock x:Name="PcLoadLiveText" Text="CPU 0% · RAM 0%" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="CPU" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="PcCpuPctText" Text="0%" Width="38" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           Typography.NumeralAlignment="Tabular" TextAlignment="Right" />
+                                <TextBlock Text="·" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" Margin="2,0" />
+                                <TextBlock Text="RAM" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="PcRamPctText" Text="0%" Width="38" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           Typography.NumeralAlignment="Tabular" TextAlignment="Right" />
+                            </StackPanel>
                             <TextBlock Text="Maps real-time system utilization to an ambient color ramp using zero-driver Windows counters." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                             <ToggleSwitch x:Name="PcLoadMemToggle" Header="Include memory utilization" IsOn="True" Toggled="OnPcLoadToggled" />
                             <ToggleSwitch x:Name="PcLoadBarToggle" Header="Bar meter along strip" IsOn="True" Toggled="OnPcLoadToggled" />

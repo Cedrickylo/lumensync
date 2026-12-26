@@ -18,6 +18,22 @@ public sealed partial class ScenesPage : Page
     private bool _suppressTarget = true;
     private bool _isCompact;
 
+    private static readonly LightingMode[] EditableSceneModes =
+    {
+        LightingMode.Color,
+        LightingMode.Effects,
+        LightingMode.Gradient,
+        LightingMode.DualZone,
+        LightingMode.Music,
+        LightingMode.Screen,
+        LightingMode.Blend,
+        LightingMode.ReadingLight,
+        LightingMode.Nightlight,
+        LightingMode.Circadian,
+        LightingMode.PcLoad,
+        LightingMode.Studio
+    };
+
     public ScenesPage()
     {
         InitializeComponent();
@@ -78,7 +94,7 @@ public sealed partial class ScenesPage : Page
             Grid.SetRow(ImageExtractPanel, 0);
             Grid.SetColumn(ImageExtractPanel, 1);
             ImageExtractPanel.HorizontalAlignment = HorizontalAlignment.Right;
-            ImagePathBox.MinWidth = 200;
+            ImagePathBox.MinWidth = 175;
         }
     }
 
@@ -115,7 +131,7 @@ public sealed partial class ScenesPage : Page
     {
         SettingsStore.EnforceMaxFavorites(AppController.Current.Settings);
         int favCount = AppController.Current.Settings.Scenes.Count(s => s.IsFavorite);
-        FavoritesCountText.Text = $"Favorites: {favCount} / {ScenePreset.MaxFavoriteScenes}";
+        FavoritesCountNum.Text = favCount.ToString();
 
         string query = SearchBox.Text?.Trim() ?? "";
         bool favOnly = FavoritesFilter.IsChecked == true;
@@ -198,6 +214,9 @@ public sealed partial class ScenesPage : Page
                 RebuildLists();
             };
 
+            var editBtn = new Button { Content = "Edit" };
+            editBtn.Click += async (_, _) => await OpenSceneEditorDialogAsync(sc, isNew: false);
+
             var upBtn = new Button { Content = "↑", IsEnabled = i > 0 };
             upBtn.Click += (_, _) => { SwapOrder(sc, -1); RebuildLists(); };
 
@@ -227,6 +246,7 @@ public sealed partial class ScenesPage : Page
 
             actions.Children.Add(applyBtn);
             actions.Children.Add(favBtn);
+            actions.Children.Add(editBtn);
             actions.Children.Add(upBtn);
             actions.Children.Add(dupBtn);
             actions.Children.Add(delBtn);
@@ -238,10 +258,8 @@ public sealed partial class ScenesPage : Page
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                Grid.SetRow(swatch, 0);
-                Grid.SetColumn(swatch, 0);
-                Grid.SetRow(info, 0);
-                Grid.SetColumn(info, 1);
+                Grid.SetRow(swatch, 0); Grid.SetColumn(swatch, 0);
+                Grid.SetRow(info, 0); Grid.SetColumn(info, 1);
 
                 var bottomRow = new Grid { ColumnSpacing = 8 };
                 bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -263,7 +281,7 @@ public sealed partial class ScenesPage : Page
             {
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 Grid.SetColumn(swatch, 0);
@@ -287,13 +305,18 @@ public sealed partial class ScenesPage : Page
         {
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
             var row = new Grid { ColumnSpacing = 10, RowSpacing = 8 };
-            var nameText = new TextBlock
+            var nameStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+            nameStack.Children.Add(new TextBlock
             {
                 Text = pal.Name,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            nameStack.Children.Add(new TextBlock
+            {
+                Text = $"{pal.Source} · {pal.ColorsHex.Count} colors",
+                Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
+            });
 
             var swatchesPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
             foreach (var hex in pal.ColorsHex.Take(8))
@@ -324,17 +347,57 @@ public sealed partial class ScenesPage : Page
                 }
             }
 
-            var applyFxBtn = new Button { Content = "Use in Effects", HorizontalAlignment = HorizontalAlignment.Right };
+            var palActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+
+            var applyFxBtn = new Button { Content = "Effects" };
+            ToolTipService.SetToolTip(applyFxBtn, "Use this palette in Effects mode");
             applyFxBtn.Click += (_, _) =>
             {
                 foreach (var d in GetTargetDevices())
                 {
+                    d.Tuning.Effects.PaletteId = pal.Id;
                     d.Tuning.Effects.PaletteHex = new List<string>(pal.ColorsHex);
                     d.Mode = LightingMode.Effects;
                     d.PowerOn = true;
                 }
                 AppController.Current.Engine.NotifySettingsMutated();
             };
+
+            var applyMusicBtn = new Button { Content = "Music" };
+            ToolTipService.SetToolTip(applyMusicBtn, "Use this palette in Music mode");
+            applyMusicBtn.Click += (_, _) =>
+            {
+                foreach (var d in GetTargetDevices())
+                {
+                    d.Tuning.Music.ColorSource = MusicColorSource.Palette;
+                    d.Tuning.Music.PaletteId = pal.Id;
+                    d.Tuning.Music.PaletteHex = new List<string>(pal.ColorsHex);
+                    d.Mode = LightingMode.Music;
+                    d.PowerOn = true;
+                }
+                AppController.Current.Engine.NotifySettingsMutated();
+            };
+
+            var editPalBtn = new Button { Content = "Edit" };
+            editPalBtn.Click += async (_, _) => await OpenPaletteEditorDialogAsync(pal, isNew: false);
+
+            var delPalBtn = new Button
+            {
+                Content = "Delete",
+                IsEnabled = !string.Equals(pal.Source, "BuiltIn", StringComparison.OrdinalIgnoreCase)
+            };
+            delPalBtn.Click += (_, _) =>
+            {
+                AppController.Current.Settings.Palettes.Remove(pal);
+                AppController.Current.Engine.SaveSettings();
+                AppController.Current.Engine.NotifySettingsMutated();
+                RebuildLists();
+            };
+
+            palActions.Children.Add(applyFxBtn);
+            palActions.Children.Add(applyMusicBtn);
+            palActions.Children.Add(editPalBtn);
+            palActions.Children.Add(delPalBtn);
 
             if (_isCompact)
             {
@@ -343,36 +406,454 @@ public sealed partial class ScenesPage : Page
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                Grid.SetRow(nameText, 0);
-                Grid.SetColumn(nameText, 0);
-                Grid.SetRow(applyFxBtn, 0);
-                Grid.SetColumn(applyFxBtn, 1);
-                Grid.SetRow(swatchesPanel, 1);
-                Grid.SetColumn(swatchesPanel, 0);
-                Grid.SetColumnSpan(swatchesPanel, 2);
+                Grid.SetRow(nameStack, 0); Grid.SetColumn(nameStack, 0);
+                Grid.SetRow(palActions, 0); Grid.SetColumn(palActions, 1);
+                Grid.SetRow(swatchesPanel, 1); Grid.SetColumn(swatchesPanel, 0); Grid.SetColumnSpan(swatchesPanel, 2);
 
-                row.Children.Add(nameText);
-                row.Children.Add(applyFxBtn);
+                row.Children.Add(nameStack);
+                row.Children.Add(palActions);
                 row.Children.Add(swatchesPanel);
             }
             else
             {
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                Grid.SetColumn(nameText, 0);
+                Grid.SetColumn(nameStack, 0);
                 Grid.SetColumn(swatchesPanel, 1);
-                Grid.SetColumn(applyFxBtn, 2);
+                Grid.SetColumn(palActions, 2);
 
-                row.Children.Add(nameText);
+                row.Children.Add(nameStack);
                 row.Children.Add(swatchesPanel);
-                row.Children.Add(applyFxBtn);
+                row.Children.Add(palActions);
             }
 
             card.Child = row;
             PalettesPanel.Children.Add(card);
         }
+    }
+
+    private async void OnCreateCustomSceneClick(object sender, RoutedEventArgs e)
+    {
+        var draft = new ScenePreset
+        {
+            Name = $"Custom Scene {AppController.Current.Settings.Scenes.Count + 1}",
+            Description = "",
+            Mode = LightingMode.Color,
+            Brightness = 80,
+            PreviewHex = "#38BDF8",
+            IsBuiltIn = false,
+            SortOrder = AppController.Current.Settings.Scenes.Count,
+            Tuning = new ModeTuningSet
+            {
+                Color = new ColorModeSettings { HexColor = "#38BDF8" }
+            }
+        };
+        await OpenSceneEditorDialogAsync(draft, isNew: true);
+    }
+
+    private async void OnSaveCurrentClick(object sender, RoutedEventArgs e)
+    {
+        var dev = _selectedTargetId == AllDevicesTag
+            ? AppController.Current.GetSelectedDevice()
+            : AppController.Current.Engine.FindDeviceConfig(_selectedTargetId) ?? AppController.Current.GetSelectedDevice();
+
+        var tuning = dev is not null ? SettingsStore.CloneTuning(dev.Tuning) : new ModeTuningSet();
+        var mode = dev?.Mode ?? LightingMode.Color;
+        var draft = new ScenePreset
+        {
+            Name = $"Custom {mode} Scene",
+            Mode = mode,
+            Brightness = dev?.Brightness ?? 80,
+            Tuning = tuning,
+            PreviewHex = tuning.Color.HexColor,
+            IsBuiltIn = false,
+            SortOrder = AppController.Current.Settings.Scenes.Count
+        };
+        await OpenSceneEditorDialogAsync(draft, isNew: true);
+    }
+
+    private async Task OpenSceneEditorDialogAsync(ScenePreset target, bool isNew)
+    {
+        var working = SettingsStore.CloneScene(target);
+        var panel = new StackPanel { Spacing = 10, MinWidth = 360 };
+
+        var nameBox = new TextBox { Header = "Scene name", Text = working.Name, PlaceholderText = "e.g., Sunset Chill" };
+        var descBox = new TextBox { Header = "Description (optional)", Text = working.Description, PlaceholderText = "Short description" };
+
+        var modeCombo = new ComboBox { Header = "Lighting mode", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var m in EditableSceneModes)
+            modeCombo.Items.Add(new ComboBoxItem { Content = m.ToString(), Tag = m });
+        SelectComboByTag(modeCombo, working.Mode);
+
+        // Brightness slider with fixed-width tabular readout
+        var brightRow = new StackPanel { Spacing = 2 };
+        var brightHeader = new Grid();
+        brightHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        brightHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        var brightPct = new TextBlock
+        {
+            Text = $"{working.Brightness}%",
+            Style = (Style)Application.Current.Resources["MutedTabularNumberStyle"],
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(brightPct, 1);
+        brightHeader.Children.Add(new TextBlock { Text = "Brightness", FontSize = 12.5 });
+        brightHeader.Children.Add(brightPct);
+        var brightSlider = new Slider { Minimum = 0, Maximum = 100, Value = working.Brightness };
+        brightSlider.ValueChanged += (_, args) => brightPct.Text = $"{(int)args.NewValue}%";
+        brightRow.Children.Add(brightHeader);
+        brightRow.Children.Add(brightSlider);
+
+        // Primary / Preview Color picker row
+        var colorGrid = new Grid { ColumnSpacing = 8 };
+        colorGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        colorGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        RgbColor.TryParseHex(working.PreviewHex, out var initCol);
+        var swatchBrush = new SolidColorBrush(Color.FromArgb(255, initCol.R, initCol.G, initCol.B));
+        var hexBox = new TextBox { Header = "Primary / preview color (#RRGGBB)", Text = initCol.ToHex(), MaxLength = 9 };
+        var swatchBtn = new Button
+        {
+            Width = 36,
+            Height = 32,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            Background = swatchBrush,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        ToolTipService.SetToolTip(swatchBtn, "Pick color");
+        swatchBtn.Click += (_, _) =>
+        {
+            var cp = new ColorPicker
+            {
+                ColorSpectrumShape = ColorSpectrumShape.Ring,
+                IsAlphaEnabled = false,
+                IsColorChannelTextInputVisible = false,
+                IsHexInputVisible = true,
+                Color = swatchBrush.Color
+            };
+            bool cpReady = false;
+            cp.Loaded += (_, _) => cpReady = true;
+            cp.ColorChanged += (_, a) =>
+            {
+                if (!cpReady) return;
+                swatchBrush.Color = Color.FromArgb(255, a.NewColor.R, a.NewColor.G, a.NewColor.B);
+                hexBox.Text = new RgbColor(a.NewColor.R, a.NewColor.G, a.NewColor.B).ToHex();
+            };
+            new Flyout { Content = cp, Placement = FlyoutPlacementMode.Bottom }.ShowAt(swatchBtn);
+        };
+        hexBox.TextChanged += (_, _) =>
+        {
+            if (RgbColor.TryParseHex(hexBox.Text, out var parsed))
+                swatchBrush.Color = Color.FromArgb(255, parsed.R, parsed.G, parsed.B);
+        };
+        Grid.SetColumn(swatchBtn, 0);
+        Grid.SetColumn(hexBox, 1);
+        colorGrid.Children.Add(swatchBtn);
+        colorGrid.Children.Add(hexBox);
+
+        // Effect picker (for Effects / Music modes)
+        var effectCombo = new ComboBox { Header = "Built-in effect", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var fx in Enum.GetValues<BuiltInEffectKind>())
+            effectCombo.Items.Add(new ComboBoxItem { Content = fx.ToString(), Tag = fx });
+        SelectComboByTag(effectCombo, working.Tuning.Effects.Effect);
+
+        // Palette picker (for Effects / Gradient / Music modes)
+        var paletteCombo = new ComboBox { Header = "Color palette", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var p in AppController.Current.Settings.Palettes)
+            paletteCombo.Items.Add(new ComboBoxItem { Content = p.Name, Tag = p.Id });
+        if (!string.IsNullOrWhiteSpace(working.Tuning.Effects.PaletteId))
+            SelectComboByTag(paletteCombo, working.Tuning.Effects.PaletteId);
+        else if (paletteCombo.Items.Count > 0)
+            paletteCombo.SelectedIndex = 0;
+
+        void UpdateConditionalPickers()
+        {
+            var selMode = (modeCombo.SelectedItem as ComboBoxItem)?.Tag is LightingMode lm ? lm : LightingMode.Color;
+            effectCombo.Visibility = selMode is LightingMode.Effects or LightingMode.Music ? Visibility.Visible : Visibility.Collapsed;
+            paletteCombo.Visibility = selMode is LightingMode.Effects or LightingMode.Gradient or LightingMode.Music ? Visibility.Visible : Visibility.Collapsed;
+        }
+        modeCombo.SelectionChanged += (_, _) => UpdateConditionalPickers();
+        UpdateConditionalPickers();
+
+        var hotkeyBox = new TextBox { Header = "Global hotkey (optional)", Text = working.GlobalHotkey ?? "", PlaceholderText = "e.g. Ctrl+Alt+1" };
+        var favCheck = new CheckBox { Content = "Pin to favorites (max 6)", IsChecked = working.IsFavorite };
+
+        panel.Children.Add(nameBox);
+        panel.Children.Add(descBox);
+        panel.Children.Add(modeCombo);
+        panel.Children.Add(brightRow);
+        panel.Children.Add(colorGrid);
+        panel.Children.Add(effectCombo);
+        panel.Children.Add(paletteCombo);
+        panel.Children.Add(hotkeyBox);
+        panel.Children.Add(favCheck);
+
+        var dlg = new ContentDialog
+        {
+            Title = isNew ? "Create Custom Scene" : $"Edit Scene — {target.Name}",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 460 },
+            PrimaryButtonText = isNew ? "Create Scene" : "Save Changes",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var chosenMode = (modeCombo.SelectedItem as ComboBoxItem)?.Tag is LightingMode mChosen ? mChosen : LightingMode.Color;
+        string chosenHex = RgbColor.TryParseHex(hexBox.Text, out var finalRgb) ? finalRgb.ToHex() : "#38BDF8";
+
+        working.Name = string.IsNullOrWhiteSpace(nameBox.Text) ? "Custom Scene" : nameBox.Text.Trim();
+        working.Description = descBox.Text.Trim();
+        working.Mode = chosenMode;
+        working.Brightness = (int)Math.Round(brightSlider.Value);
+        working.PreviewHex = chosenHex;
+        working.GlobalHotkey = string.IsNullOrWhiteSpace(hotkeyBox.Text) ? null : hotkeyBox.Text.Trim();
+        working.UpdatedAt = DateTimeOffset.UtcNow;
+
+        bool wantFav = favCheck.IsChecked == true;
+        if (wantFav && !target.IsFavorite && AppController.Current.Settings.Scenes.Count(s => s.IsFavorite) >= ScenePreset.MaxFavoriteScenes)
+        {
+            wantFav = false;
+            ShowStatus($"Scene saved, but max {ScenePreset.MaxFavoriteScenes} favorites already pinned.", InfoBarSeverity.Warning);
+        }
+        working.IsFavorite = wantFav;
+
+        working.Tuning.Color.HexColor = chosenHex;
+        working.Tuning.Color.UseWhiteTemperature = false;
+        working.Tuning.DualZone.PrimaryHex = chosenHex;
+        working.Tuning.Nightlight.HexColor = chosenHex;
+
+        if ((effectCombo.SelectedItem as ComboBoxItem)?.Tag is BuiltInEffectKind fxChosen)
+        {
+            working.Tuning.Effects.Effect = fxChosen;
+            working.Tuning.Music.ReactiveEffect = fxChosen;
+        }
+        if ((paletteCombo.SelectedItem as ComboBoxItem)?.Tag is string palId)
+        {
+            var pal = AppController.Current.Settings.Palettes.FirstOrDefault(p => p.Id == palId);
+            if (pal is not null && pal.ColorsHex.Count > 0)
+            {
+                working.Tuning.Effects.PaletteId = pal.Id;
+                working.Tuning.Effects.PaletteHex = new List<string>(pal.ColorsHex);
+                working.Tuning.Gradient.PaletteId = pal.Id;
+                working.Tuning.Gradient.PaletteHex = new List<string>(pal.ColorsHex);
+                working.Tuning.Music.PaletteId = pal.Id;
+                working.Tuning.Music.PaletteHex = new List<string>(pal.ColorsHex);
+                if (chosenMode is LightingMode.Effects or LightingMode.Gradient)
+                {
+                    working.PreviewHex = pal.ColorsHex[0];
+                }
+            }
+        }
+
+        if (isNew)
+        {
+            working.Id = Guid.NewGuid().ToString("N")[..8];
+            working.IsBuiltIn = false;
+            working.SortOrder = AppController.Current.Settings.Scenes.Count;
+            AppController.Current.Settings.Scenes.Add(working);
+            ShowStatus($"Created custom scene '{working.Name}'.", InfoBarSeverity.Success);
+        }
+        else
+        {
+            target.Name = working.Name;
+            target.Description = working.Description;
+            target.Mode = working.Mode;
+            target.Brightness = working.Brightness;
+            target.PreviewHex = working.PreviewHex;
+            target.GlobalHotkey = working.GlobalHotkey;
+            target.IsFavorite = working.IsFavorite;
+            target.Tuning = working.Tuning;
+            target.UpdatedAt = working.UpdatedAt;
+            ShowStatus($"Updated scene '{target.Name}'.", InfoBarSeverity.Success);
+        }
+
+        AppController.Current.Engine.SaveSettings();
+        AppController.Current.SyncHotkeys();
+        AppController.Current.Engine.NotifySettingsMutated();
+        RebuildLists();
+    }
+
+    private async void OnCreateCustomPaletteClick(object sender, RoutedEventArgs e)
+    {
+        var draft = new ColorPalettePreset
+        {
+            Id = Guid.NewGuid().ToString("N")[..8],
+            Name = $"Custom Palette {AppController.Current.Settings.Palettes.Count + 1}",
+            Source = "Custom",
+            ColorsHex = new List<string> { "#0EA5E9", "#8B5CF6", "#EC4899" }
+        };
+        await OpenPaletteEditorDialogAsync(draft, isNew: true);
+    }
+
+    private async Task OpenPaletteEditorDialogAsync(ColorPalettePreset target, bool isNew)
+    {
+        var colors = new List<string>(target.ColorsHex);
+        if (colors.Count == 0) colors.Add("#38BDF8");
+
+        var root = new StackPanel { Spacing = 12, MinWidth = 360 };
+        var nameBox = new TextBox { Header = "Palette name", Text = target.Name, PlaceholderText = "e.g., Cyberpunk Dusk" };
+
+        // Live gradient preview bar
+        var previewBar = new Border
+        {
+            Height = 16,
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1)
+        };
+
+        var swatchesHeader = new Grid();
+        swatchesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        swatchesHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        swatchesHeader.Children.Add(new TextBlock { Text = "Palette colors (click a swatch to remove)", Style = (Style)Application.Current.Resources["MutedCaptionStyle"], VerticalAlignment = VerticalAlignment.Center });
+        var countStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        var countNum = new TextBlock { Text = colors.Count.ToString(), Width = 14, Style = (Style)Application.Current.Resources["MutedTabularNumberStyle"] };
+        countStack.Children.Add(countNum);
+        countStack.Children.Add(new TextBlock { Text = "/ 8", Style = (Style)Application.Current.Resources["MutedCaptionStyle"] });
+        Grid.SetColumn(countStack, 1);
+        swatchesHeader.Children.Add(countStack);
+
+        var swatchStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+
+        var hexInput = new TextBox { PlaceholderText = "#RRGGBB", Text = "#22D3EE", MaxLength = 9 };
+        var picker = new ColorPicker
+        {
+            ColorSpectrumShape = ColorSpectrumShape.Ring,
+            IsAlphaEnabled = false,
+            IsColorChannelTextInputVisible = false,
+            IsHexInputVisible = false,
+            Color = Color.FromArgb(255, 34, 211, 238)
+        };
+        bool suppressPicker = false;
+        picker.ColorChanged += (_, a) =>
+        {
+            if (suppressPicker) return;
+            suppressPicker = true;
+            hexInput.Text = new RgbColor(a.NewColor.R, a.NewColor.G, a.NewColor.B).ToHex();
+            suppressPicker = false;
+        };
+        hexInput.TextChanged += (_, _) =>
+        {
+            if (suppressPicker) return;
+            if (RgbColor.TryParseHex(hexInput.Text, out var rgb))
+            {
+                suppressPicker = true;
+                picker.Color = Color.FromArgb(255, rgb.R, rgb.G, rgb.B);
+                suppressPicker = false;
+            }
+        };
+
+        var addColorBtn = new Button { Content = "Add Color", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+
+        void RefreshPalettePreview()
+        {
+            countNum.Text = colors.Count.ToString();
+            addColorBtn.IsEnabled = colors.Count < 8;
+
+            var grad = new LinearGradientBrush
+            {
+                StartPoint = new global::Windows.Foundation.Point(0, 0.5),
+                EndPoint = new global::Windows.Foundation.Point(1, 0.5)
+            };
+            for (int i = 0; i < colors.Count; i++)
+            {
+                if (RgbColor.TryParseHex(colors[i], out var c))
+                {
+                    double off = colors.Count == 1 ? 0 : (double)i / (colors.Count - 1);
+                    grad.GradientStops.Add(new GradientStop { Color = Color.FromArgb(255, c.R, c.G, c.B), Offset = off });
+                }
+            }
+            previewBar.Background = grad;
+
+            swatchStrip.Children.Clear();
+            for (int i = 0; i < colors.Count; i++)
+            {
+                int idx = i;
+                if (!RgbColor.TryParseHex(colors[i], out var c)) continue;
+                var btn = new Button
+                {
+                    Width = 34,
+                    Height = 28,
+                    Padding = new Thickness(0),
+                    CornerRadius = new CornerRadius(6),
+                    Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
+                };
+                ToolTipService.SetToolTip(btn, colors.Count > 1 ? $"{colors[i]} — click to remove" : $"{colors[i]} (at least 1 color required)");
+                btn.Click += (_, _) =>
+                {
+                    if (colors.Count <= 1) return;
+                    colors.RemoveAt(idx);
+                    RefreshPalettePreview();
+                };
+                swatchStrip.Children.Add(btn);
+            }
+        }
+
+        addColorBtn.Click += (_, _) =>
+        {
+            if (colors.Count >= 8) return;
+            string hex = RgbColor.TryParseHex(hexInput.Text, out var c)
+                ? c.ToHex()
+                : new RgbColor(picker.Color.R, picker.Color.G, picker.Color.B).ToHex();
+            colors.Add(hex);
+            RefreshPalettePreview();
+        };
+
+        var addRow = new Grid { ColumnSpacing = 8 };
+        addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(hexInput, 0);
+        Grid.SetColumn(addColorBtn, 1);
+        addRow.Children.Add(hexInput);
+        addRow.Children.Add(addColorBtn);
+
+        RefreshPalettePreview();
+
+        root.Children.Add(nameBox);
+        root.Children.Add(previewBar);
+        root.Children.Add(swatchesHeader);
+        root.Children.Add(swatchStrip);
+        root.Children.Add(addRow);
+        root.Children.Add(picker);
+
+        var dlg = new ContentDialog
+        {
+            Title = isNew ? "Create Custom Palette" : $"Edit Palette — {target.Name}",
+            Content = new ScrollViewer { Content = root, MaxHeight = 470 },
+            PrimaryButtonText = isNew ? "Create Palette" : "Save Changes",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        string finalName = string.IsNullOrWhiteSpace(nameBox.Text) ? "Custom Palette" : nameBox.Text.Trim();
+        if (isNew)
+        {
+            AppController.Current.Settings.Palettes.Insert(0, new ColorPalettePreset
+            {
+                Id = Guid.NewGuid().ToString("N")[..8],
+                Name = finalName,
+                Source = "Custom",
+                ColorsHex = new List<string>(colors)
+            });
+            ShowStatus($"Created custom palette '{finalName}' with {colors.Count} colors.", InfoBarSeverity.Success);
+        }
+        else
+        {
+            target.Name = finalName;
+            target.ColorsHex = new List<string>(colors);
+            ShowStatus($"Updated palette '{target.Name}'.", InfoBarSeverity.Success);
+        }
+
+        AppController.Current.Engine.SaveSettings();
+        AppController.Current.Engine.NotifySettingsMutated();
+        RebuildLists();
     }
 
     private void SwapOrder(ScenePreset scene, int delta)
@@ -389,26 +870,6 @@ public sealed partial class ScenesPage : Page
     private void OnOpenRoutinesClick(object s, RoutedEventArgs e) => AppController.Current.NavigateToSubPage(typeof(RoutinesPage), "Routines & App Profiles");
     private void OnSearchChanged(object sender, TextChangedEventArgs e) => RebuildLists();
     private void OnFilterChanged(object sender, RoutedEventArgs e) => RebuildLists();
-
-    private void OnSaveCurrentClick(object sender, RoutedEventArgs e)
-    {
-        var dev = AppController.Current.GetSelectedDevice();
-        var tuning = dev is not null
-            ? SettingsStore.CloneTuning(dev.Tuning)
-            : new ModeTuningSet();
-
-        AppController.Current.Settings.Scenes.Add(new ScenePreset
-        {
-            Name = $"Custom Scene {AppController.Current.Settings.Scenes.Count + 1}",
-            Mode = dev?.Mode ?? LightingMode.Color,
-            Brightness = dev?.Brightness ?? 80,
-            Tuning = tuning,
-            PreviewHex = tuning.Color.HexColor,
-            SortOrder = AppController.Current.Settings.Scenes.Count
-        });
-        AppController.Current.Engine.SaveSettings();
-        RebuildLists();
-    }
 
     private async void OnExtractWallpaperClick(object sender, RoutedEventArgs e)
     {
@@ -487,5 +948,17 @@ public sealed partial class ScenesPage : Page
         StatusInfoBar.Message = message;
         StatusInfoBar.Severity = severity;
         StatusInfoBar.IsOpen = true;
+    }
+
+    private static void SelectComboByTag(ComboBox combo, object tag)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+        {
+            if (Equals(item.Tag, tag) || item.Tag?.ToString() == tag.ToString())
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
     }
 }

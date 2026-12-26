@@ -55,32 +55,6 @@
                             <StackPanel x:Name="DevicesListPanel" Spacing="8" />
                         </StackPanel>
                     </Border>
-
-                    <!-- Collapsible Ambient Light Sensor -->
-                    <Expander Header="Ambient light sensor (ALS &amp; external lux)" HorizontalAlignment="Stretch">
-                        <StackPanel Spacing="12">
-                            <TextBlock x:Name="AlsStatusText" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                            <Grid x:Name="AlsToggleGrid" ColumnSpacing="12" RowSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition x:Name="AlsBtnCol" Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <ToggleSwitch x:Name="AlsEnableToggle" Grid.Row="0" Grid.Column="0" Header="Enable adaptive brightness" Toggled="OnAlsToggled" />
-                                <ToggleSwitch x:Name="AlsFileToggle" Grid.Row="0" Grid.Column="1" Header="Watch external-lux.json" Toggled="OnAlsToggled" />
-                                <Button x:Name="AlsResumeBtn" Grid.Row="0" Grid.Column="2" Content="Resume sensor" VerticalAlignment="Bottom" Click="OnAlsResumeClick" />
-                            </Grid>
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <Slider x:Name="AlsExternalSlider" Header="Manual external lux (0–1000)" Minimum="0" Maximum="1000" Value="150" ValueChanged="OnAlsSliderChanged" />
-                                <Slider x:Name="AlsSmoothSlider" Grid.Column="1" Header="Smoothing time constant (1–120s)" Minimum="1" Maximum="120" Value="8" ValueChanged="OnAlsSliderChanged" />
-                            </Grid>
-                        </StackPanel>
-                    </Expander>
                 </StackPanel>
 
                 <!-- ON-DEMAND CALIBRATION VIEW (Back button & Breadcrumb are in the unified Windows 11 top header!) -->

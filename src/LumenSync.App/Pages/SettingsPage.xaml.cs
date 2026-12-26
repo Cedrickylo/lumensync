@@ -48,14 +48,14 @@ public sealed partial class SettingsPage : Page
             Grid.SetRow(GameDirectReactToggle, 1); Grid.SetColumn(GameDirectReactToggle, 1);
 
             GameAdvCol2.Width = new GridLength(0);
-            Grid.SetRow(GameFpsSlider, 1); Grid.SetColumn(GameFpsSlider, 0); Grid.SetColumnSpan(GameFpsSlider, 2);
+            Grid.SetRow(GameFpsPanel, 1); Grid.SetColumn(GameFpsPanel, 0); Grid.SetColumnSpan(GameFpsPanel, 2);
 
             ComfortCol0a.Width = new GridLength(1, GridUnitType.Star);
             ComfortCol1.Width = new GridLength(0);
-            Grid.SetRow(TransitionMsSlider, 1); Grid.SetColumn(TransitionMsSlider, 0);
+            Grid.SetRow(TransitionMsPanel, 1); Grid.SetColumn(TransitionMsPanel, 0);
             ComfortCol0b.Width = new GridLength(1, GridUnitType.Star);
             ComfortCol3.Width = new GridLength(0);
-            Grid.SetRow(MaxChangeSlider, 1); Grid.SetColumn(MaxChangeSlider, 0);
+            Grid.SetRow(MaxChangePanel, 1); Grid.SetColumn(MaxChangePanel, 0);
 
             DiagExtraCol.Width = new GridLength(0);
             Grid.SetRow(DiagSecondaryButtons, 1); Grid.SetColumn(DiagSecondaryButtons, 0);
@@ -72,14 +72,14 @@ public sealed partial class SettingsPage : Page
             Grid.SetRow(GameDirectReactToggle, 0); Grid.SetColumn(GameDirectReactToggle, 2);
 
             GameAdvCol2.Width = new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(GameFpsSlider, 0); Grid.SetColumn(GameFpsSlider, 2); Grid.SetColumnSpan(GameFpsSlider, 1);
+            Grid.SetRow(GameFpsPanel, 0); Grid.SetColumn(GameFpsPanel, 2); Grid.SetColumnSpan(GameFpsPanel, 1);
 
             ComfortCol0a.Width = GridLength.Auto;
             ComfortCol1.Width = new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(TransitionMsSlider, 0); Grid.SetColumn(TransitionMsSlider, 1);
+            Grid.SetRow(TransitionMsPanel, 0); Grid.SetColumn(TransitionMsPanel, 1);
             ComfortCol0b.Width = GridLength.Auto;
             ComfortCol3.Width = new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(MaxChangeSlider, 0); Grid.SetColumn(MaxChangeSlider, 1);
+            Grid.SetRow(MaxChangePanel, 0); Grid.SetColumn(MaxChangePanel, 1);
 
             DiagExtraCol.Width = GridLength.Auto;
             Grid.SetRow(DiagSecondaryButtons, 0); Grid.SetColumn(DiagSecondaryButtons, 1);
@@ -101,6 +101,7 @@ public sealed partial class SettingsPage : Page
         GameThrottleBleToggle.IsOn = s.GameMode.ThrottleBleDuringGames;
         GamePauseBleToggle.IsOn = s.GameMode.PauseBleDuringGames;
         GameFpsSlider.Value = s.GameMode.GameTargetFps;
+        GameFpsValText.Text = $"{s.GameMode.GameTargetFps} FPS";
         GameWhitelistBox.Text = string.Join(", ", s.GameMode.WhitelistedProcesses);
         Cs2Toggle.IsOn = s.Integrations.Cs2TelemetryEnabled;
         Cs2PortBox.Value = s.Integrations.Cs2TelemetryPort;
@@ -120,10 +121,14 @@ public sealed partial class SettingsPage : Page
 
         SmoothTransitionsToggle.IsOn = s.Comfort.SmoothColorTransitions;
         TransitionMsSlider.Value = Math.Clamp(s.Comfort.ColorTransitionMs, 120, 1200);
+        TransitionMsValText.Text = $"{(int)TransitionMsSlider.Value} ms";
         MaxBrightCapSlider.Value = s.Comfort.MaxBrightnessCeiling;
+        MaxBrightCapValText.Text = $"{s.Comfort.MaxBrightnessCeiling}%";
         MinGlowSlider.Value = s.Comfort.MinimumAmbientGlow;
+        MinGlowValText.Text = $"{s.Comfort.MinimumAmbientGlow}%";
         FlashSoftenToggle.IsOn = s.Comfort.FlashSofteningEnabled;
         MaxChangeSlider.Value = s.Comfort.MaxChangePerSecond;
+        MaxChangeValText.Text = $"{(int)s.Comfort.MaxChangePerSecond} RGB/s";
 
         EcoStatusBadge.Text = PowerEfficiencyManager.IsEcoQosActive
             ? "Status: Efficiency Mode Active (EcoQoS)"
@@ -176,6 +181,7 @@ public sealed partial class SettingsPage : Page
 
     private void OnGameFpsChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
+        if (GameFpsValText is not null) GameFpsValText.Text = $"{(int)GameFpsSlider.Value} FPS";
         if (_suppress) return;
         AppController.Current.Settings.GameMode.GameTargetFps = (int)GameFpsSlider.Value;
         AppController.Current.Engine.SaveSettings();
@@ -231,6 +237,10 @@ public sealed partial class SettingsPage : Page
 
     private void OnComfortSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
+        if (TransitionMsValText is not null) TransitionMsValText.Text = $"{(int)TransitionMsSlider.Value} ms";
+        if (MaxBrightCapValText is not null) MaxBrightCapValText.Text = $"{(int)MaxBrightCapSlider.Value}%";
+        if (MinGlowValText is not null) MinGlowValText.Text = $"{(int)MinGlowSlider.Value}%";
+        if (MaxChangeValText is not null) MaxChangeValText.Text = $"{(int)MaxChangeSlider.Value} RGB/s";
         if (_suppress) return;
         var c = AppController.Current.Settings.Comfort;
         c.ColorTransitionMs = (int)TransitionMsSlider.Value;

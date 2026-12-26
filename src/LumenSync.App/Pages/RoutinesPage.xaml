@@ -74,7 +74,10 @@
                                 <Button x:Name="FocusToggleBtn" Content="Start Timer" Style="{StaticResource AccentButtonStyle}" Click="OnToggleFocusTimerClick" />
                                 <Button Content="Test Color Cue" Click="OnTestCueClick" />
                             </StackPanel>
-                            <TextBlock x:Name="FocusStatusText" Style="{StaticResource MutedCaptionStyle}" Text="Timer stopped" TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock x:Name="FocusStatusLabel" Style="{StaticResource MutedCaptionStyle}" Text="Timer stopped" />
+                                <TextBlock x:Name="FocusCountdownText" Style="{StaticResource MutedTabularNumberStyle}" Width="44" Text="" Visibility="Collapsed" />
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -89,7 +92,14 @@
                                 <NumberBox x:Name="QuietStartHour" Header="Start Hour (0–23)" Minimum="0" Maximum="23" Value="23" ValueChanged="OnQuietNumChanged" />
                                 <NumberBox x:Name="QuietEndHour" Grid.Column="1" Header="End Hour (0–23)" Minimum="0" Maximum="23" Value="7" ValueChanged="OnQuietNumChanged" />
                             </Grid>
-                            <Slider x:Name="QuietMaxBrightSlider" Header="Quiet Max Brightness (%)" Minimum="5" Maximum="50" Value="15" ValueChanged="OnQuietSliderChanged" />
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="40" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Quiet Max Brightness (%)" FontSize="12.5" />
+                                    <TextBlock x:Name="QuietMaxBrightValText" Grid.Column="1" Text="15%" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="QuietMaxBrightSlider" Minimum="5" Maximum="50" Value="15" ValueChanged="OnQuietSliderChanged" />
+                            </StackPanel>
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -97,21 +107,49 @@
                 <!-- Ambient Light Sensor -->
                 <Border Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel Spacing="10">
-                        <TextBlock Text="Ambient Light Sensor (ALS)" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock Text="Ambient Light Sensor (ALS)" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="Reading:" Style="{StaticResource MutedCaptionStyle}" />
+                                <TextBlock x:Name="AlsLuxReadingText" Text="—" Width="58" Style="{StaticResource MutedTabularNumberStyle}" />
+                            </StackPanel>
+                        </Grid>
                         <TextBlock x:Name="AlsStatusText" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                         <Grid x:Name="RoutinesAlsGrid" ColumnSpacing="14" RowSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition x:Name="AlsCol0" Width="Auto" />
                                 <ColumnDefinition x:Name="AlsCol1" Width="Auto" />
-                                <ColumnDefinition x:Name="AlsCol2" Width="*" />
+                                <ColumnDefinition x:Name="AlsCol2" Width="Auto" />
+                                <ColumnDefinition x:Name="AlsCol3" Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <ToggleSwitch x:Name="AlsEnableToggle" Grid.Row="0" Grid.Column="0" Header="Adaptive Brightness" Toggled="OnAlsChanged" />
-                            <ToggleSwitch x:Name="AlsExternalToggle" Grid.Row="0" Grid.Column="1" Header="Use External Lux Input" Toggled="OnAlsChanged" />
-                            <Slider x:Name="ExternalLuxSlider" Grid.Row="0" Grid.Column="2" Header="External Lux (0–1000)" Minimum="0" Maximum="1000" Value="150" ValueChanged="OnAlsSliderChanged" />
+                            <ToggleSwitch x:Name="AlsExternalToggle" Grid.Row="0" Grid.Column="1" Header="Manual External Lux" Toggled="OnAlsChanged" />
+                            <ToggleSwitch x:Name="AlsFileToggle" Grid.Row="0" Grid.Column="2" Header="Watch external-lux.json" Toggled="OnAlsChanged" />
+                            <Button x:Name="AlsResumeBtn" Grid.Row="0" Grid.Column="3" Content="Resume sensor" VerticalAlignment="Bottom" Click="OnAlsResumeClick" />
+                        </Grid>
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="58" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="External Lux (0–1000)" FontSize="12.5" />
+                                    <TextBlock x:Name="ExternalLuxValText" Grid.Column="1" Text="150 lux" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="ExternalLuxSlider" Minimum="0" Maximum="1000" Value="150" ValueChanged="OnAlsSliderChanged" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="2">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="46" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Smoothing (1–120s)" FontSize="12.5" />
+                                    <TextBlock x:Name="AlsSmoothValText" Grid.Column="1" Text="8s" Style="{StaticResource MutedTabularNumberStyle}" VerticalAlignment="Center" />
+                                </Grid>
+                                <Slider x:Name="AlsSmoothSlider" Minimum="1" Maximum="120" Value="8" ValueChanged="OnAlsSliderChanged" />
+                            </StackPanel>
                         </Grid>
                     </StackPanel>
                 </Border>

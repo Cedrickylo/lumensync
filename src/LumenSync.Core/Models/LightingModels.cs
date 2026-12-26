@@ -12,7 +12,11 @@ public enum LightingMode
     Replay = 7,
     BleHardwareEffect = 8,
     Circadian = 9,
-    PcLoad = 10
+    PcLoad = 10,
+    Gradient = 11,
+    DualZone = 12,
+    ReadingLight = 13,
+    Nightlight = 14
 }
 
 public enum ScreenCaptureSourceKind
@@ -27,7 +31,16 @@ public enum MusicVisualStyle
     Spectrum = 0,
     Bass = 1,
     Level = 2,
-    Wave = 3
+    Wave = 3,
+    BeatFlash = 4,
+    Sparkle = 5
+}
+
+public enum MusicColorSource
+{
+    CustomColors = 0,
+    Palette = 1,
+    BuiltInEffect = 2
 }
 
 public enum AudioInputSource
@@ -42,7 +55,14 @@ public enum BuiltInEffectKind
     Aurora = 1,
     Breathe = 2,
     Comet = 3,
-    Ember = 4
+    Ember = 4,
+    RainbowWave = 5,
+    OceanWave = 6,
+    CyberPulse = 7,
+    Twinkle = 8,
+    Plasma = 9,
+    MeteorShower = 10,
+    Candlelight = 11
 }
 
 public enum AppThemePreference
@@ -114,6 +134,8 @@ public sealed class MusicModeSettings
 {
     public AudioInputSource AudioSource { get; set; } = AudioInputSource.SystemLoopback;
     public MusicVisualStyle Style { get; set; } = MusicVisualStyle.Spectrum;
+    public MusicColorSource ColorSource { get; set; } = MusicColorSource.CustomColors;
+    public BuiltInEffectKind ReactiveEffect { get; set; } = BuiltInEffectKind.Aurora;
     public double Sensitivity { get; set; } = 0.55;
     public double BeatResponse { get; set; } = 0.65;
     public double Gain { get; set; } = 1.4;
@@ -124,6 +146,7 @@ public sealed class MusicModeSettings
     public string SecondaryHex { get; set; } = "#F97316";
     public string BeatAccentHex { get; set; } = "#FFFFFF";
     public string? PaletteId { get; set; }
+    public List<string> PaletteHex { get; set; } = new() { "#3B82F6", "#8B5CF6", "#F97316" };
 }
 
 public sealed class BlendModeSettings
@@ -180,6 +203,39 @@ public sealed class PcLoadModeSettings
     public bool ShowAsBarMeter { get; set; } = true;
 }
 
+public sealed class GradientModeSettings
+{
+    public string? PaletteId { get; set; }
+    public List<string> PaletteHex { get; set; } = new() { "#0EA5E9", "#8B5CF6", "#EC4899" };
+    public double Offset { get; set; } = 0.0; // 0..1 phase shift along strip
+    public bool Reverse { get; set; } = false;
+    public bool SmoothWrap { get; set; } = false;
+}
+
+public sealed class DualZoneModeSettings
+{
+    public string PrimaryHex { get; set; } = "#06B6D4";
+    public string SecondaryHex { get; set; } = "#EC4899";
+    public double SplitPosition { get; set; } = 0.5; // 0.1..0.9
+    public double Feather { get; set; } = 0.14;      // 0..0.5 soft transition width
+    public bool TopVsSidesLayout { get; set; } = false;
+}
+
+public sealed class ReadingLightModeSettings
+{
+    public int Kelvin { get; set; } = 4500;          // 2700..6500K
+    public double CenterFocusBoost { get; set; } = 0.15; // 0..0.4 gentle top-center emphasis
+    public bool WarmEdgeSoftening { get; set; } = true;
+}
+
+public sealed class NightlightModeSettings
+{
+    public string HexColor { get; set; } = "#FF6B1A";
+    public int BrightnessPercent { get; set; } = 14; // 1..35%
+    public int SleepFadeMinutes { get; set; } = 0;   // 0 = stay on, >0 = fade out over N minutes
+    public bool GentlePulse { get; set; } = false;
+}
+
 public sealed class ModeTuningSet
 {
     public ColorModeSettings Color { get; set; } = new();
@@ -192,6 +248,10 @@ public sealed class ModeTuningSet
     public StudioComposition Studio { get; set; } = new();
     public CircadianModeSettings Circadian { get; set; } = new();
     public PcLoadModeSettings PcLoad { get; set; } = new();
+    public GradientModeSettings Gradient { get; set; } = new();
+    public DualZoneModeSettings DualZone { get; set; } = new();
+    public ReadingLightModeSettings ReadingLight { get; set; } = new();
+    public NightlightModeSettings Nightlight { get; set; } = new();
 }
 
 public sealed class GameModeSettings

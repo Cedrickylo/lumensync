@@ -354,4 +354,133 @@ public sealed class ProtocolAndEngineTests
         var highFrame = highAnalyzer.Analyze(samples, sr, settings);
         Assert.True(highFrame.HighEnergy > highFrame.BassEnergy && highFrame.HighEnergy > highFrame.MidEnergy);
     }
+
+    [Fact]
+    public void SyncDelayBuffer_DelaysAndInterpolatesFramesByConfiguredOffset()
+    {
+        var buffer = new SyncDelayBuffer();
+        var frameA = new[] { new RgbColor(0, 0, 0) };
+        var frameB = new[] { new RgbColor(100, 200, 50) };
+        var frameC = new[] { new RgbColor(200, 100, 100) };
+        var output = new RgbColor[1];
+
+        // 0ms delay passes through immediately
+        buffer.PushAndSample(1.0, frameB, 0.0, output);
+        Assert.Equal(frameB[0], output[0]);
+
+        // 100ms delay interpolates between frames at t=1.0 (A) and t=1.1 (B) when sampling at t=1.15 -> target=1.05
+        buffer.PushAndSample(1.00, frameA, 0.10, output);
+        buffer.PushAndSample(1.10, frameB, 0.10, output);
+        buffer.PushAndSample(1.15, frameC, 0.10, output);
+        Assert.InRange(output[0].R, (byte)45, (byte)55);
+        Assert.InRange(output[0].G, (byte)95, (byte)105);
+        Assert.InRange(output[0].B, (byte)20, (byte)30);
+    }
+
+    [Fact]
+    public void NewBuiltInEffects_And_NewLightModes_RenderValidRgb()
+    {
+        Span<RgbColor> leds = stackalloc RgbColor[24];
+        foreach (var kind in Enum.GetValues<BuiltInEffectKind>())
+        {
+            leds.Clear();
+            EffectRenderer.RenderBuiltInEffect(new EffectModeSettings { Effect = kind, Speed = 0.8 }, 1.25, leds);
+            int total = 0;
+            for (int i = 0; i < leds.Length; i++) total += leds[i].R + leds[i].G + leds[i].B;
+            Assert.True(total > 0, $"Effect {kind} should produce lit LEDs");
+        }
+
+        // Gradient
+        EffectRenderer.RenderGradient(new GradientModeSettings { PaletteHex = new() { "#FF0000", "#0000FF" } }, leds);
+        Assert.True(leds[0].R > leds[^1].R);
+        Assert.True(leds[^1].B > leds[0].B);
+
+        // DualZone
+        var cal = new DeviceCalibration { LedCount = 24, Sides = StripSidesCoverage.ThreeSidesArch };
+        EffectRenderer.RenderDualZone(new DualZoneModeSettings { PrimaryHex = "#00FF00", SecondaryHex = "#0000FF", Feather = 0.0 }, cal, leds);
+        Assert.Equal(new RgbColor(0, 255, 0), leds[0]);
+        Assert.Equal(new RgbColor(0, 0, 255), leds[^1]);
+
+        // ReadingLight
+        EffectRenderer.RenderReadingLight(new ReadingLightModeSettings { Kelvin = 5000, CenterFocusBoost = 0.2 }, cal, leds);
+        Assert.True(leds[12].R + leds[12].G + leds[12].B > 0);
+
+        // Nightlight & sleep fade
+        EffectRenderer.RenderNightlight(new NightlightModeSettings { HexColor = "#FF6B1A", BrightnessPercent = 20, SleepFadeMinutes = 10 }, 1.0, 300.0, leds, out int halfBright, out bool doneMid);
+        Assert.False(doneMid);
+        Assert.InRange(halfBright, 9, 11);
+
+        EffectRenderer.RenderNightlight(new NightlightModeSettings { HexColor = "#FF6B1A", BrightnessPercent = 20, SleepFadeMinutes = 10 }, 1.0, 600.0, leds, out int endBright, out bool doneEnd);
+        Assert.True(doneEnd);
+        Assert.Equal(0, endBright);
+    }
+
+    [Fact]
+    public void MusicMode_SupportsCustomColors_Palette_And_ReactiveEffect()
+    {
+        var bands = Enumerable.Repeat(0.75, AudioFftAnalyzer.BandCount).ToArray();
+        var frame = new AudioAnalysisFrame(0.8, 0.85, 0.6, 0.7, 0.9, true, bands);
+        Span<RgbColor> leds = stackalloc RgbColor[16];
+
+        foreach (var src in Enum.GetValues<MusicColorSource>())
+        {
+            foreach (var style in Enum.GetValues<MusicVisualStyle>())
+            {
+                leds.Clear();
+                var settings = new MusicModeSettings
+                {
+                    ColorSource = src,
+                    Style = style,
+                    PrimaryHex = "#FF00AA",
+                    SecondaryHex = "#00FFCC",
+                    BeatAccentHex = "#FFFFFF",
+                    ReactiveEffect = BuiltInEffectKind.RainbowWave,
+                    PaletteHex = new() { "#22C55E", "#3B82F6", "#EC4899" }
+                };
+                AudioFftAnalyzer.RenderMusic(frame, settings, 2.0, leds);
+                int sum = 0;
+                for (int i = 0; i < leds.Length; i++) sum += leds[i].R + leds[i].G + leds[i].B;
+                Assert.True(sum > 0, $"Music render failed for {src}/{style}");
+            }
+        }
+    }
+
+    [Fact]
+    public void NewSettingsFields_RoundTripThroughSourceGeneratedJson()
+    {
+        var settings = new AppSettings();
+        settings.Devices.Add(new LightDeviceConfig
+        {
+            Id = "usb-1",
+            Name = "Monitor Strip",
+            SyncGroupId = "grp-1",
+            GroupSyncOffsetMs = -85,
+            Mode = LightingMode.DualZone,
+            Tuning = new ModeTuningSet
+            {
+                Music = new MusicModeSettings
+                {
+                    ColorSource = MusicColorSource.BuiltInEffect,
+                    ReactiveEffect = BuiltInEffectKind.CyberPulse,
+                    PrimaryHex = "#112233",
+                    SecondaryHex = "#445566"
+                },
+                Gradient = new GradientModeSettings { Offset = 0.4, Reverse = true },
+                DualZone = new DualZoneModeSettings { PrimaryHex = "#06B6D4", SecondaryHex = "#EC4899", SplitPosition = 0.6 },
+                ReadingLight = new ReadingLightModeSettings { Kelvin = 5600 },
+                Nightlight = new NightlightModeSettings { BrightnessPercent = 12, SleepFadeMinutes = 30 }
+            }
+        });
+
+        string json = System.Text.Json.JsonSerializer.Serialize(settings, LumenSyncJsonContext.Default.AppSettings);
+        var loaded = System.Text.Json.JsonSerializer.Deserialize(json, LumenSyncJsonContext.Default.AppSettings);
+        Assert.NotNull(loaded);
+        var dev = Assert.Single(loaded!.Devices);
+        Assert.Equal(-85, dev.GroupSyncOffsetMs);
+        Assert.Equal(LightingMode.DualZone, dev.Mode);
+        Assert.Equal(MusicColorSource.BuiltInEffect, dev.Tuning.Music.ColorSource);
+        Assert.Equal(BuiltInEffectKind.CyberPulse, dev.Tuning.Music.ReactiveEffect);
+        Assert.Equal(30, dev.Tuning.Nightlight.SleepFadeMinutes);
+        Assert.Equal(5600, dev.Tuning.ReadingLight.Kelvin);
+    }
 }

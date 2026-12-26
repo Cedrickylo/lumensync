@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LumenSync.App.Pages.StudioPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Page.Transitions>
+        <TransitionCollection>
+            <NavigationThemeTransition />
+        </TransitionCollection>
+    </Page.Transitions>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,8,24,24">
+        <StackPanel Spacing="16" MaxWidth="980">
+            <Grid>
+                <TextBlock Text="Combine up to 4 effect layers and assign colors or effects to up to 16 addressable zones." Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <ComboBox x:Name="StudioTargetCombo" MinWidth="175" ToolTipService.ToolTip="Apply Studio composition to All Lights or a single light" />
+                    <Button Content="Undo" Click="OnUndoClick" />
+                    <Button Content="Cancel" Click="OnCancelClick" />
+                    <Button Content="Apply" Style="{StaticResource AccentButtonStyle}" Click="OnApplyClick" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Effect Layers (up to 4) -->
+            <Border Style="{StaticResource SurfaceCardStyle}">
+                <StackPanel Spacing="12">
+                    <Grid>
+                        <TextBlock Text="Effect Layers (Max 4)" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
+                        <Button x:Name="AddLayerButton" Content="Add Layer" HorizontalAlignment="Right" Click="OnAddLayerClick" />
+                    </Grid>
+                    <StackPanel x:Name="LayersPanel" Spacing="8" />
+                </StackPanel>
+            </Border>
+
+            <!-- Addressable Zones (up to 16) -->
+            <Border Style="{StaticResource SurfaceCardStyle}">
+                <StackPanel Spacing="12">
+                    <Grid>
+                        <TextBlock Text="Addressable Zones (Max 16)" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
+                        <Button x:Name="AddZoneButton" Content="Add Zone" HorizontalAlignment="Right" Click="OnAddZoneClick" />
+                    </Grid>
+                    <TextBlock Text="Leave zones empty to apply effect layers across the entire strip, or add edge/range zones for custom layouts." Style="{StaticResource MutedCaptionStyle}" />
+                    <StackPanel x:Name="ZonesPanel" Spacing="8" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

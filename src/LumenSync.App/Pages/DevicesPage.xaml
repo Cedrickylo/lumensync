@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="LumenSync.App.Pages.DevicesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Page.Transitions>
+        <TransitionCollection>
+            <NavigationThemeTransition />
+        </TransitionCollection>
+    </Page.Transitions>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,8,24,24">
+        <StackPanel Spacing="16" MaxWidth="980">
+
+            <InfoBar x:Name="DeviceInfoBar" IsOpen="False" Severity="Informational" />
+
+            <!-- MAIN DEVICES LIST VIEW (Calibration stays HIDDEN until user clicks Calibrate!) -->
+            <StackPanel x:Name="MainDevicesView" Spacing="16">
+                <Grid>
+                    <TextBlock Text="Robobloq USB monitor lights and ELK-BLEDOM Bluetooth strips stay independent unless linked to a Sync Group."
+                               Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Content="Refresh USB" Click="OnRefreshUsbClick" />
+                        <Button x:Name="ScanBleButton" Content="Scan Bluetooth LE" Style="{StaticResource AccentButtonStyle}" Click="OnScanBleClick" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Nearby BLE Discovery Results (hidden until scanning) -->
+                <Border x:Name="BleDiscoveryCard" Style="{StaticResource SurfaceCardStyle}" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Nearby ELK-BLEDOM / BLE Lights Found" Style="{StaticResource SectionTitleStyle}" />
+                        <StackPanel x:Name="BleDiscoveryPanel" Spacing="6" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Configured Lights List -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Your lights" Style="{StaticResource SectionTitleStyle}" />
+                        <StackPanel x:Name="DevicesListPanel" Spacing="8" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Collapsible Ambient Light Sensor -->
+                <Expander Header="Ambient light sensor (ALS &amp; external lux)" HorizontalAlignment="Stretch">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="AlsStatusText" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <ToggleSwitch x:Name="AlsEnableToggle" Header="Enable adaptive brightness" Toggled="OnAlsToggled" />
+                            <ToggleSwitch x:Name="AlsFileToggle" Grid.Column="1" Header="Watch external-lux.json" Toggled="OnAlsToggled" />
+                            <Button x:Name="AlsResumeBtn" Grid.Column="2" Content="Resume sensor" VerticalAlignment="Bottom" Click="OnAlsResumeClick" />
+                        </Grid>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <Slider x:Name="AlsExternalSlider" Header="Manual external lux (0–1000)" Minimum="0" Maximum="1000" Value="150" ValueChanged="OnAlsSliderChanged" />
+                            <Slider x:Name="AlsSmoothSlider" Grid.Column="1" Header="Smoothing time constant (1–120s)" Minimum="1" Maximum="120" Value="8" ValueChanged="OnAlsSliderChanged" />
+                        </Grid>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+
+            <!-- ON-DEMAND CALIBRATION VIEW (Back button & Breadcrumb are in the unified Windows 11 top header!) -->
+            <StackPanel x:Name="CalibrationView" Spacing="16" Visibility="Collapsed">
+                <Grid>
+                    <TextBlock x:Name="CalibrationHeader" Text="Adjust LED layout, sides, and color accuracy." Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Content="Cancel" Click="OnCancelCalibrationClick" />
+                        <Button Content="Apply &amp; Save" Style="{StaticResource AccentButtonStyle}" Click="OnSaveCalibrationClick" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- ROBOBLOQ CALIBRATION (1/2/3/4 Sides + Auto-Detect + Guided Live LED Test) -->
+                <StackPanel x:Name="UsbCalibrationSection" Spacing="14">
+                    <Border Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="14">
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock Text="Strip Sides &amp; Hardware Auto-Detect" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                                    <TextBlock Text="Choose how many monitor sides your Robobloq strip covers, or query the controller hardware." Style="{StaticResource MutedCaptionStyle}" />
+                                </StackPanel>
+                                <Button x:Name="AutoDetectBtn" Content="Auto-detect from USB" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnAutoDetectRobobloqClick" />
+                            </Grid>
+
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="SidesCombo" Header="Sides covered" HorizontalAlignment="Stretch" SelectionChanged="OnSidesChanged">
+                                    <ComboBoxItem Content="1 Side (Top bar)" Tag="OneSideTop" />
+                                    <ComboBoxItem Content="2 Sides (Left &amp; Right)" Tag="TwoSidesLeftRight" />
+                                    <ComboBoxItem Content="3 Sides (Left, Top, Right)" Tag="ThreeSidesArch" />
+                                    <ComboBoxItem Content="4 Sides (Full perimeter)" Tag="FourSidesFull" />
+                                </ComboBox>
+                                <NumberBox x:Name="LedCountBox" Grid.Column="1" Header="LED Count (1–127)" Minimum="1" Maximum="127" Value="65" />
+                                <ComboBox x:Name="DirectionCombo" Grid.Column="2" Header="Direction" HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="Clockwise" Tag="Clockwise" />
+                                    <ComboBoxItem Content="Counter-Clockwise" Tag="CounterClockwise" />
+                                </ComboBox>
+                                <NumberBox x:Name="StartOffsetBox" Grid.Column="3" Header="Start Offset (LED ①)" Minimum="0" Maximum="126" Value="0" />
+                            </Grid>
+
+                            <!-- Guided Interactive Strip Verification -->
+                            <Border Style="{StaticResource SubtleSurfaceCardStyle}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="Guided Physical Strip Test (pauses active scene; auto-stops after 5 min)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="Light LED #1 (Start)" Click="OnTestLed1Click" />
+                                        <Button Content="Highlight Sides (L=Red, T=Blue, R=Green, B=Amber)" Click="OnTestSidesClick" />
+                                        <Slider x:Name="StepLedSlider" Width="200" Minimum="0" Maximum="126" Value="0"
+                                                ToolTipService.ToolTip="Step individual LED along strip" ValueChanged="OnStepLedSliderChanged" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Expander Header="Advanced (Manual edge counts &amp; USB handoff)" HorizontalAlignment="Stretch">
+                                <StackPanel Spacing="10">
+                                    <ToggleSwitch x:Name="ManualEdgesToggle" Header="Override proportional sides with manual per-edge LED counts" />
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <NumberBox x:Name="LeftLedsBox" Header="Left" Minimum="0" Maximum="127" Value="18" />
+                                        <NumberBox x:Name="TopLedsBox" Grid.Column="1" Header="Top" Minimum="0" Maximum="127" Value="29" />
+                                        <NumberBox x:Name="RightLedsBox" Grid.Column="2" Header="Right" Minimum="0" Maximum="127" Value="18" />
+                                        <NumberBox x:Name="BottomLedsBox" Grid.Column="3" Header="Bottom" Minimum="0" Maximum="127" Value="0" />
+                                        <NumberBox x:Name="MonitorIdxBox" Grid.Column="4" Header="Monitor #" Minimum="0" Maximum="15" Value="0" />
+                                    </Grid>
+                                    <Button Content="Release strip &amp; export USB handoff (for another PC)" Click="OnReleaseHandoffClick" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ELK-BLEDOM CALIBRATION (5-Second RGB Pin-Order Wizard + Color Matrix) -->
+                <StackPanel x:Name="BleCalibrationSection" Spacing="14">
+                    <Border Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="ELK-BLEDOM RGB Pin-Order Wizard" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                            <TextBlock Text="Send raw Red and Green signals to confirm your strip's wiring, then pick the pin order that matches." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="1. Send Raw Red" Click="OnPinTestRedClick" />
+                                <Button Content="2. Send Raw Green" Click="OnPinTestGreenClick" />
+                                <Button Content="3. Send Raw Blue" Click="OnPinTestBlueClick" />
+                                <ComboBox x:Name="ChannelOrderCombo" MinWidth="130" PlaceholderText="Pin order">
+                                    <ComboBoxItem Content="RGB (Standard)" Tag="Rgb" />
+                                    <ComboBoxItem Content="RBG" Tag="Rbg" />
+                                    <ComboBoxItem Content="GRB" Tag="Grb" />
+                                    <ComboBoxItem Content="GBR" Tag="Gbr" />
+                                    <ComboBoxItem Content="BRG" Tag="Brg" />
+                                    <ComboBoxItem Content="BGR" Tag="Bgr" />
+                                </ComboBox>
+                            </StackPanel>
+
+                            <Expander Header="Advanced BLE &amp; Hardware Color Matrix" HorizontalAlignment="Stretch">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="ElkVariantCombo" Header="Protocol Variant" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem Content="Auto" Tag="Auto" />
+                                            <ComboBoxItem Content="Standard 7E 07" Tag="Standard7E07" />
+                                            <ComboBoxItem Content="Legacy 7E 00" Tag="Standard7E00" />
+                                        </ComboBox>
+                                        <NumberBox x:Name="BleMaxHzBox" Grid.Column="1" Header="Max Rate (Hz)" Minimum="4" Maximum="30" Value="18" />
+                                        <NumberBox x:Name="BleDeltaBox" Grid.Column="2" Header="Delta Filter" Minimum="0" Maximum="16" Value="2" />
+                                    </Grid>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <Slider x:Name="MatGainR" Header="Red Gain" Minimum="0.2" Maximum="1.6" StepFrequency="0.02" Value="1.0" />
+                                        <Slider x:Name="MatGainG" Grid.Column="1" Header="Green Gain" Minimum="0.2" Maximum="1.6" StepFrequency="0.02" Value="1.0" />
+                                        <Slider x:Name="MatGainB" Grid.Column="2" Header="Blue Gain" Minimum="0.2" Maximum="1.6" StepFrequency="0.02" Value="1.0" />
+                                        <Slider x:Name="MatGamma" Grid.Column="3" Header="Gamma" Minimum="0.5" Maximum="2.4" StepFrequency="0.05" Value="1.0" />
+                                    </Grid>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

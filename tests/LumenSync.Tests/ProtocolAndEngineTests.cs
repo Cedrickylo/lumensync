@@ -1,0 +1,232 @@
+using LumenSync.Core.Engine;
+using LumenSync.Core.Models;
+using LumenSync.Core.Protocols;
+using Xunit;
+
+namespace LumenSync.Tests;
+
+public sealed class ProtocolAndEngineTests
+{
+    [Fact]
+    public void Robobloq_InitPackets_MatchDynamicLightObservedBytes()
+    {
+        Assert.Equal(new byte[] { 0x52, 0x42, 0x06, 0x02, 0x82, 0x1E }, RobobloqProtocol.BuildInquiry(2));
+        Assert.Equal(new byte[] { 0x52, 0x42, 0x07, 0x03, 0x93, 0x00, 0x31 }, RobobloqProtocol.BuildInit(3));
+    }
+
+    [Fact]
+    public void Robobloq_Solid_ClearsUnusedTailLeds()
+    {
+        byte[] p = RobobloqProtocol.BuildSolid(1, new RgbColor(255, 0, 128), 65);
+        Assert.Equal(new byte[] { 1, 255, 0, 128, 65, 66, 0, 0, 0, 254 }, p[5..15]);
+        Assert.Equal(RobobloqProtocol.ComputeChecksum(p.AsSpan(0, 15)), p[15]);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(65)]
+    [InlineData(127)]
+    public void Robobloq_FullFrame_RoundTrips65ByteHidReports(int count)
+    {
+        var colors = Enumerable.Range(0, count).Select(i => new RgbColor((byte)i, (byte)(255 - i), 128)).ToArray();
+        byte[] packet = RobobloqProtocol.BuildFrame(7, colors);
+
+        Assert.Equal(count * 5 + 7, packet.Length);
+        Assert.Equal(0x53, packet[0]);
+        Assert.Equal(0x43, packet[1]);
+        Assert.Equal(count, packet[^2]);
+        Assert.Equal(RobobloqProtocol.ComputeChecksum(packet.AsSpan(0, packet.Length - 1)), packet[^1]);
+
+        var reports = RobobloqProtocol.SplitIntoHidReports(packet);
+        Assert.All(reports, r =>
+        {
+            Assert.Equal(65, r.Length);
+            Assert.Equal(0x00, r[0]);
+        });
+
+        var rejoined = reports.SelectMany(r => r.Skip(1)).ToArray();
+        Assert.Equal(packet, rejoined[..packet.Length]);
+        Assert.All(rejoined[packet.Length..], b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void ElkBledom_PowerColorBrightnessEffects_ProduceValid9ByteFrames()
+    {
+        byte[] on = ElkBledomProtocol.BuildPower(true);
+        Assert.Equal(9, on.Length);
+        Assert.Equal(0x7E, on[0]);
+        Assert.Equal(0xEF, on[^1]);
+
+        byte[] off = ElkBledomProtocol.BuildPower(false);
+        Assert.Equal(new byte[] { 0x7E, 0x04, 0x04, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xEF }, off);
+
+        byte[][] autoPowerOn = ElkBledomProtocol.BuildPowerPackets(true, ElkProtocolVariant.Auto);
+        Assert.Equal(2, autoPowerOn.Length);
+        Assert.Equal(0x04, autoPowerOn[0][1]);
+        Assert.Equal(0x07, autoPowerOn[1][1]);
+
+        byte[] grbColor = ElkBledomProtocol.BuildColor(new RgbColor(10, 20, 30), ChannelOrder.Grb, ElkProtocolVariant.Standard7E07);
+        Assert.Equal(new byte[] { 0x7E, 0x07, 0x05, 0x03, 20, 10, 30, 0x10, 0xEF }, grbColor);
+
+        byte[] bright = ElkBledomProtocol.BuildBrightness(50);
+        Assert.Equal(new byte[] { 0x7E, 0x00, 0x01, 0x32, 0x00, 0x00, 0x00, 0x00, 0xEF }, bright);
+
+        byte[] fx = ElkBledomProtocol.BuildHardwareEffect(0x8A);
+        Assert.Equal(new byte[] { 0x7E, 0x00, 0x03, 0x8A, 0x03, 0x00, 0x00, 0x00, 0xEF }, fx);
+    }
+
+    [Fact]
+    public void ColorCorrectionMatrix_And_ComfortLimiter_EnforceBounds()
+    {
+        var leds = new[] { new RgbColor(255, 255, 255) };
+        var prev = new[] { new RgbColor(0, 0, 0) };
+        var comfort = new ComfortSettings { MaxBrightnessCeiling = 50, FlashSofteningEnabled = true, MaxChangePerSecond = 200 };
+        var cal = new DeviceCalibration
+        {
+            ChannelOrder = ChannelOrder.Rgb,
+            ColorMatrix = new ColorCorrectionMatrix { GainR = 1.0, GainG = 0.5, GainB = 0.25 }
+        };
+
+        EffectRenderer.ApplyPostProcessing(leds, prev, 100, comfort, cal, 0.1, applyChannelRemap: true);
+        // Flash softening limits delta to 20 per step (200 * 0.1s), then color gains apply
+        Assert.InRange(leds[0].R, 18, 22);
+        Assert.InRange(leds[0].G, 9, 11);
+        Assert.InRange(leds[0].B, 4, 6);
+    }
+
+    [Fact]
+    public void AudioFftAnalyzer_DetectsSignalEnergy()
+    {
+        var analyzer = new AudioFftAnalyzer();
+        var samples = new float[AudioFftAnalyzer.FftSize];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            // 100 Hz bass sine wave at 48 kHz
+            samples[i] = (float)(0.6 * Math.Sin(2.0 * Math.PI * 100.0 * i / 48000.0));
+        }
+
+        var frame = analyzer.Analyze(samples, 48000, new MusicModeSettings { Gain = 1.5, NoiseGate = 0.01 });
+        Assert.True(frame.BassEnergy > 0.2);
+        Assert.True(frame.RmsLevel > 0.1);
+    }
+
+    [Fact]
+    public void RgbSequence_RemapsAcrossStripLengths()
+    {
+        var seq = new RgbSequenceRecording
+        {
+            LedCount = 2,
+            DurationSeconds = 1.0,
+            Frames = new()
+            {
+                new RgbSequenceFrame { TimeSeconds = 0.0, PackedRgb = new byte[] { 255, 0, 0, 0, 0, 255 } }
+            }
+        };
+
+        Span<RgbColor> dst = stackalloc RgbColor[4];
+        seq.SampleAt(0.0, dst, remapToDestination: true);
+        Assert.Equal(new RgbColor(255, 0, 0), dst[0]);
+        Assert.Equal(new RgbColor(255, 0, 0), dst[1]);
+        Assert.Equal(new RgbColor(0, 0, 255), dst[2]);
+        Assert.Equal(new RgbColor(0, 0, 255), dst[3]);
+    }
+
+    [Fact]
+    public void IconGenerator_ProducesValidMultiFrameIcoAndAllTrayStates()
+    {
+        byte[] appIco = LumenSync.Core.Icons.LumenSyncIconGenerator.BuildAppIconBytes();
+        Assert.True(appIco.Length > 2000);
+        Assert.Equal(0, appIco[0]);
+        Assert.Equal(0, appIco[1]);
+        Assert.Equal(1, appIco[2]); // ICO type
+        Assert.Equal(7, appIco[4]); // 7 sizes (16..256)
+
+        foreach (var state in Enum.GetValues<LumenSync.Core.Icons.TrayVisualState>())
+        {
+            byte[] trayDark = LumenSync.Core.Icons.LumenSyncIconGenerator.BuildTrayIconBytes(state, darkTaskbar: true);
+            byte[] trayLight = LumenSync.Core.Icons.LumenSyncIconGenerator.BuildTrayIconBytes(state, darkTaskbar: false);
+            Assert.Equal(4, trayDark[4]);
+            Assert.Equal(4, trayLight[4]);
+        }
+    }
+
+    [Theory]
+    [InlineData(StripSidesCoverage.OneSideTop, 30)]
+    [InlineData(StripSidesCoverage.TwoSidesLeftRight, 40)]
+    [InlineData(StripSidesCoverage.ThreeSidesArch, 65)]
+    [InlineData(StripSidesCoverage.FourSidesFull, 96)]
+    public void StripPositions_CoversExpectedEdgesForAllSideModes(StripSidesCoverage sides, int count)
+    {
+        var pts = DeviceCalibration.ComputeStripPositions(count, sides, 16f / 9f);
+        Assert.Equal(count, pts.Length);
+        Assert.All(pts, p =>
+        {
+            Assert.InRange(p.X, 0f, 1f);
+            Assert.InRange(p.Y, 0f, 1f);
+        });
+        if (sides == StripSidesCoverage.OneSideTop)
+            Assert.All(pts, p => Assert.Equal(0f, p.Y));
+        if (sides == StripSidesCoverage.ThreeSidesArch)
+            Assert.DoesNotContain(pts, p => p.Y > 0.99f && p.X > 0.05f && p.X < 0.95f);
+        if (sides == StripSidesCoverage.FourSidesFull)
+            Assert.Contains(pts, p => p.Y > 0.99f);
+    }
+
+    [Fact]
+    public void V2Modes_Circadian_PcLoad_And_ComplementaryMood_ProduceValidRgb()
+    {
+        Span<RgbColor> leds = stackalloc RgbColor[10];
+        var circ = new CircadianModeSettings { DayKelvin = 5600, NightKelvin = 2700, DayBrightness = 85, NightBrightness = 40 };
+        EffectRenderer.RenderCircadian(circ, new DateTime(2026, 12, 26, 12, 0, 0), leds, out int dayB);
+        var dayCol = leds[0];
+        EffectRenderer.RenderCircadian(circ, new DateTime(2026, 12, 26, 23, 0, 0), leds, out int nightB);
+        var nightCol = leds[0];
+        Assert.True(dayB > nightB);
+        Assert.True(dayCol.B > nightCol.B); // Daylight is cooler (more blue) than 2700K night
+
+        EffectRenderer.RenderPcLoad(new PcLoadModeSettings { ShowAsBarMeter = true }, 85, 70, leds);
+        Assert.True(leds[0].R + leds[0].G + leds[0].B > 0);
+
+        var comp = EffectRenderer.ComputeComplementaryAmbientTint(new RgbColor(255, 60, 40));
+        Assert.True(comp.B > comp.R); // Warm red/orange produces a cool teal/blue complementary ambient tint
+    }
+
+    [Fact]
+    public void Robobloq_InquiryParser_IgnoresBrightnessEchoAndParses0x82Reply()
+    {
+        // Brightness (0x87) echo carrying 100 must NOT be misparsed as 100 LEDs
+        byte[] brightEcho = new byte[65];
+        brightEcho[1] = 0x52; brightEcho[2] = 0x42; brightEcho[3] = 7; brightEcho[4] = 5; brightEcho[5] = 0x87; brightEcho[6] = 100;
+        Assert.False(RobobloqProtocol.TryParseInquiryResponse(brightEcho, out _, out _));
+
+        // Valid 0x82 inquiry response: index 8 = 27 inches, index 11 = 65 LEDs
+        byte[] inquiryReply = new byte[65];
+        inquiryReply[1] = 0x52; inquiryReply[2] = 0x42; inquiryReply[3] = 14; inquiryReply[4] = 2; inquiryReply[5] = 0x82;
+        inquiryReply[1 + 8] = 27;
+        inquiryReply[1 + 11] = 65;
+        Assert.True(RobobloqProtocol.TryParseInquiryResponse(inquiryReply, out int leds, out double inches));
+        Assert.Equal(65, leds);
+        Assert.Equal(27.0, inches);
+    }
+
+    [Fact]
+    public void FavoriteScenes_EnforcedToMaxSix_AndSmoothTransitionsEnabledByDefault()
+    {
+        var settings = new AppSettings();
+        for (int i = 0; i < 10; i++)
+        {
+            settings.Scenes.Add(new ScenePreset
+            {
+                Name = $"Scene {i}",
+                IsFavorite = true,
+                SortOrder = i
+            });
+        }
+
+        SettingsStore.EnforceMaxFavorites(settings);
+        Assert.Equal(ScenePreset.MaxFavoriteScenes, settings.Scenes.Count(s => s.IsFavorite));
+        Assert.Equal(6, ScenePreset.MaxFavoriteScenes);
+        Assert.True(settings.Comfort.SmoothColorTransitions);
+        Assert.InRange(settings.Comfort.ColorTransitionMs, 120, 1200);
+    }
+}

@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="LumenSync.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="LumenSync">
+    <Window.SystemBackdrop>
+        <MicaBackdrop Kind="BaseAlt" />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="RootGrid" SizeChanged="OnRootSizeChanged">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="OnShortcutNav1" />
+            <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="OnShortcutNav2" />
+            <KeyboardAccelerator Key="Number3" Modifiers="Control" Invoked="OnShortcutNav3" />
+            <KeyboardAccelerator Key="Number4" Modifiers="Control" Invoked="OnShortcutNav4" />
+        </Grid.KeyboardAccelerators>
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Minimal Native Extended Title Bar -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="14,0,148,0" Background="Transparent">
+            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                <Border Width="18" Height="18" CornerRadius="4.5" Background="#161920" BorderBrush="#383E4A" BorderThickness="1">
+                    <Grid>
+                        <Border Height="2" Width="10" CornerRadius="1" VerticalAlignment="Top" Margin="0,2.5,0,0" Background="#F5B461" />
+                        <Border Height="6.5" Width="10" CornerRadius="1.5" VerticalAlignment="Bottom" Margin="0,0,0,3" BorderBrush="#E5E9F0" BorderThickness="1.2" />
+                    </Grid>
+                </Border>
+                <TextBlock Text="LumenSync" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Adaptive Per-Device Sidebar (Auto-collapses cleanly on small windows!) -->
+        <NavigationView x:Name="NavView"
+                        Grid.Row="1"
+                        IsBackButtonVisible="Collapsed"
+                        IsSettingsVisible="False"
+                        IsPaneToggleButtonVisible="True"
+                        PaneDisplayMode="Auto"
+                        CompactModeThresholdWidth="820"
+                        ExpandedModeThresholdWidth="1040"
+                        OpenPaneLength="216"
+                        SelectionChanged="OnNavSelectionChanged">
+
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem Content="Device setup" Tag="devices">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE90F;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Settings" Tag="settings">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="About" Tag="about">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE946;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+
+            <NavigationView.PaneFooter>
+                <TextBlock Text="v1.0.0" Margin="18,4,0,10" Style="{StaticResource MutedCaptionStyle}" />
+            </NavigationView.PaneFooter>
+
+            <!-- Main Content Column -->
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="34" />
+                </Grid.RowDefinitions>
+
+                <!-- 1. PER-LIGHT STUDIO HEADER BAR (Shown ONLY when a Light is selected; NO device dropdown since lights are in sidebar!) -->
+                <Border x:Name="ControlHeaderBar" Grid.Row="0" MinHeight="54"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="20,0"
+                        Visibility="Collapsed">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock x:Name="HeaderLightTitle" Text="Light" FontSize="16.5" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <StackPanel x:Name="HeaderStatusCluster" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="HeaderStatusDot" Width="7" Height="7" Fill="#6B7280" />
+                                <TextBlock x:Name="HeaderStatusText" Text="Not connected" Style="{StaticResource MutedCaptionStyle}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <StackPanel x:Name="HeaderBrightContainer" Width="138" VerticalAlignment="Center" Spacing="0">
+                                <Grid>
+                                    <TextBlock Text="Brightness" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="HeaderBrightnessPct" Text="80%" FontSize="11" HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                                <Slider x:Name="HeaderBrightnessSlider" Minimum="0" Maximum="100" Value="80"
+                                        Margin="0,-4,0,-6" ValueChanged="OnHeaderBrightnessChanged" />
+                            </StackPanel>
+
+                            <ToggleButton x:Name="HeaderGameModeBtn" Height="32" Padding="9,0" Click="OnHeaderGameModeClick"
+                                          ToolTipService.ToolTip="Game Mode — DXGI GPU capture &amp; zero-interference pacing">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE7FC;" FontSize="13" />
+                                    <TextBlock x:Name="HeaderGameLabel" Text="Game" FontSize="12" />
+                                </StackPanel>
+                            </ToggleButton>
+
+                            <Button Height="32" Width="34" Padding="0" Click="OnQuickControlsClick"
+                                    ToolTipService.ToolTip="Open Quick Controls">
+                                <FontIcon Glyph="&#xE8A7;" FontSize="13" />
+                            </Button>
+
+                            <Button x:Name="HeaderStartStopBtn" Content="Start" MinWidth="74" Height="32"
+                                    Style="{StaticResource AccentButtonStyle}" Click="OnHeaderStartStopClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- 2. WINDOWS 11 SETTINGS-STYLE BREADCRUMB HEADER (Home, Workspace, Device setup, Settings & Sub-pages) -->
+                <Grid x:Name="BreadcrumbHeaderBar" Grid.Row="0" Padding="24,14,24,6" Visibility="Visible">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="BreadcrumbBackBtn"
+                                Width="34" Height="34" Padding="0"
+                                Background="Transparent" BorderThickness="0"
+                                CornerRadius="6"
+                                Click="OnBreadcrumbBackClick"
+                                ToolTipService.ToolTip="Back"
+                                Visibility="Collapsed">
+                            <FontIcon Glyph="&#xE72B;" FontSize="14" />
+                        </Button>
+                        <BreadcrumbBar x:Name="PageBreadcrumbBar" ItemClicked="OnBreadcrumbItemClicked">
+                            <BreadcrumbBar.ItemTemplate>
+                                <DataTemplate>
+                                    <BreadcrumbBarItem Content="{Binding}" FontSize="22" FontWeight="SemiBold" />
+                                </DataTemplate>
+                            </BreadcrumbBar.ItemTemplate>
+                        </BreadcrumbBar>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Page Content -->
+                <Frame x:Name="ContentFrame" Grid.Row="1" />
+
+                <!-- Persistent Bottom Status Footer + Expandable Connection Details -->
+                <Border Grid.Row="2" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="20,0">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="FooterSummaryText" Text="Disconnected · Efficiency Mode" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Style="{StaticResource MutedCaptionStyle}" />
+
+                        <Button x:Name="ConnectionDetailsBtn" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Background="Transparent" BorderThickness="0" Padding="8,2" Height="26">
+                            <Button.Flyout>
+                                <Flyout Placement="TopEdgeAlignedRight" Opening="OnConnectionDetailsOpening">
+                                    <StackPanel Width="340" Spacing="8">
+                                        <TextBlock Text="Connection details" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="ConnDetailsBody" TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" FontFamily="Consolas" FontSize="11.5" />
+                                        <TextBlock Text="Recent state history" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,4,0,0" />
+                                        <TextBlock x:Name="ConnHistoryBody" TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" FontSize="11" MaxLines="6" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                            <Button Content="Export troubleshooting report" Click="OnFooterExportReportClick" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="Connection details" Style="{StaticResource MutedCaptionStyle}" />
+                                <FontIcon Glyph="&#xE70E;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>

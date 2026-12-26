@@ -1,0 +1,484 @@
+using System.Collections.ObjectModel;
+using LumenSync.App.Pages;
+using LumenSync.App.Services;
+using LumenSync.Core.Engine;
+using LumenSync.Core.Models;
+using LumenSync.Hardware.System;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+using WinRT.Interop;
+
+namespace LumenSync.App;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly AppWindow _appWindow;
+    private readonly ObservableCollection<string> _breadcrumbs = new();
+    private Action? _inPageBackAction;
+    private string _currentNavTag = "home";
+    private string _currentRootTitle = "Home";
+    private string _lastSidebarSignature = string.Empty;
+    private bool _suppressNav = true;
+    private bool _suppressHeader = true;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        IntPtr hwnd = WindowNative.GetWindowHandle(this);
+        WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
+        _appWindow = AppWindow.GetFromWindowId(windowId);
+
+        _appWindow.Resize(new SizeInt32(1180, 760));
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 620;
+            presenter.PreferredMinimumHeight = 520;
+        }
+
+        string icoPath = Path.Combine(AppController.Current.IconDirectory, "lumensync.ico");
+        if (File.Exists(icoPath)) _appWindow.SetIcon(icoPath);
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+
+        PageBreadcrumbBar.ItemsSource = _breadcrumbs;
+
+        AppController.Current.Engine.StateChanged += OnEngineStateChanged;
+        AppController.Current.SelectedDeviceChanged += OnSelectedDeviceChanged;
+
+        RebuildSidebarItemsIfChanged(force: true);
+        SelectSidebarByTag("home");
+        NavigateToTag("home");
+        RefreshHeaderAndFooter();
+    }
+
+    public void HideToTray() => _appWindow.Hide();
+
+    public void RestoreAndBringToFront()
+    {
+        _appWindow.Show();
+        Activate();
+        RebuildSidebarItemsIfChanged(force: false);
+        RefreshHeaderAndFooter();
+    }
+
+    public void ForceClose()
+    {
+        AppController.Current.Engine.StateChanged -= OnEngineStateChanged;
+        AppController.Current.SelectedDeviceChanged -= OnSelectedDeviceChanged;
+        Close();
+    }
+
+    public void SelectDeviceInSidebar(string deviceId)
+    {
+        RebuildSidebarItemsIfChanged(force: false);
+        string tag = $"device:{deviceId}";
+        SelectSidebarByTag(tag);
+        NavigateToTag(tag, isDrillIn: true);
+    }
+
+    public void OpenDeviceCalibration(string deviceId)
+    {
+        SelectSidebarByTag("devices");
+        _currentNavTag = "devices";
+        _currentRootTitle = "Device setup";
+        ContentFrame.BackStack.Clear();
+        ContentFrame.Navigate(typeof(DevicesPage), deviceId, PageTransitionHelper.GetDrillInTransition());
+    }
+
+    public void NavigateToSubPage(Type pageType, string subTitle)
+    {
+        _inPageBackAction = null;
+        ContentFrame.Navigate(pageType, null, PageTransitionHelper.GetDrillInTransition());
+        UpdateHeaderForSubPage(subTitle);
+    }
+
+    public void PushInPageSubView(string subTitle, Action onBackAction)
+    {
+        _inPageBackAction = onBackAction;
+        UpdateHeaderForSubPage(subTitle);
+    }
+
+    public void PopInPageSubView()
+    {
+        _inPageBackAction = null;
+        UpdateHeaderForCurrentTag(animateHeader: true);
+    }
+
+    private void RebuildSidebarItemsIfChanged(bool force)
+    {
+        var snaps = AppController.Current.Engine.GetDeviceSnapshots();
+        string sig = string.Join("|", snaps.Select(s => $"{s.Id}:{s.Name}:{s.Transport}:{s.Status}:{s.SyncGroupId}"));
+        if (!force && sig == _lastSidebarSignature) return;
+
+        _suppressNav = true;
+        try
+        {
+            _lastSidebarSignature = sig;
+            NavView.MenuItems.Clear();
+
+            // 1. Home
+            NavView.MenuItems.Add(new NavigationViewItem
+            {
+                Content = "Home",
+                Tag = "home",
+                Icon = new FontIcon { Glyph = "\uE80F" }
+            });
+
+            // 2. LIGHTS (dynamic live list of every connected/saved light!)
+            NavView.MenuItems.Add(new NavigationViewItemHeader { Content = "Lights" });
+
+            if (snaps.Count == 0)
+            {
+                NavView.MenuItems.Add(new NavigationViewItem
+                {
+                    Content = "No lights connected",
+                    Tag = "devices",
+                    Icon = new FontIcon { Glyph = "\uE772" },
+                    Opacity = 0.65
+                });
+            }
+            else
+            {
+                foreach (var s in snaps)
+                {
+                    string glyph = s.Transport == DeviceTransport.RobobloqUsb ? "\uE7F4" : "\uE702";
+                    var item = new NavigationViewItem
+                    {
+                        Content = s.Name,
+                        Tag = $"device:{s.Id}",
+                        Icon = new FontIcon
+                        {
+                            Glyph = glyph,
+                            Foreground = s.Status == ConnectionStatus.Connected
+                                ? new SolidColorBrush(ColorHelper.FromArgb(255, 52, 211, 153))
+                                : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                        }
+                    };
+                    ToolTipService.SetToolTip(item, $"{s.Name} ({s.Status})");
+                    NavView.MenuItems.Add(item);
+                }
+            }
+
+            // 3. WORKSPACE (rich purposeful entries — no wasted empty sidebar!)
+            NavView.MenuItems.Add(new NavigationViewItemHeader { Content = "Workspace" });
+            NavView.MenuItems.Add(new NavigationViewItem { Content = "Scenes & Palettes", Tag = "scenes", Icon = new FontIcon { Glyph = "\uF0E2" } });
+            NavView.MenuItems.Add(new NavigationViewItem { Content = "Studio", Tag = "studio", Icon = new FontIcon { Glyph = "\uE81E" } });
+            NavView.MenuItems.Add(new NavigationViewItem { Content = "Routines & Timers", Tag = "routines", Icon = new FontIcon { Glyph = "\uE823" } });
+            NavView.MenuItems.Add(new NavigationViewItem { Content = "Integrations", Tag = "integrations", Icon = new FontIcon { Glyph = "\uE71B" } });
+
+            SelectSidebarByTag(_currentNavTag);
+        }
+        finally
+        {
+            _suppressNav = false;
+        }
+    }
+
+    private void SelectSidebarByTag(string tag)
+    {
+        bool prev = _suppressNav;
+        _suppressNav = true;
+        try
+        {
+            foreach (var obj in NavView.MenuItems)
+            {
+                if (obj is NavigationViewItem item && item.Tag as string == tag)
+                {
+                    NavView.SelectedItem = item;
+                    return;
+                }
+            }
+            foreach (var obj in NavView.FooterMenuItems)
+            {
+                if (obj is NavigationViewItem item && item.Tag as string == tag)
+                {
+                    NavView.SelectedItem = item;
+                    return;
+                }
+            }
+        }
+        finally { _suppressNav = prev; }
+    }
+
+    private void NavigateToTag(string tag, bool isDrillIn = false)
+    {
+        if (_inPageBackAction is not null)
+        {
+            var cleanup = _inPageBackAction;
+            _inPageBackAction = null;
+            cleanup();
+        }
+
+        string prevTag = _currentNavTag;
+        _currentNavTag = tag;
+        ContentFrame.BackStack.Clear();
+
+        var navTransition = isDrillIn
+            ? PageTransitionHelper.GetDrillInTransition()
+            : PageTransitionHelper.GetEntranceTransition();
+
+        if (tag.StartsWith("device:", StringComparison.Ordinal))
+        {
+            string devId = tag["device:".Length..];
+            AppController.Current.SelectDevice(devId);
+            var dev = AppController.Current.Engine.FindDeviceConfig(devId);
+            _currentRootTitle = dev?.Name ?? "Light";
+
+            if (ContentFrame.CurrentSourcePageType != typeof(ControlPage))
+            {
+                ContentFrame.Navigate(typeof(ControlPage), devId, navTransition);
+            }
+            else if (prevTag != tag && ContentFrame.Content is ControlPage cp)
+            {
+                cp.PlayDeviceSwitchAnimation();
+            }
+
+            UpdateHeaderForCurrentTag(animateHeader: prevTag != tag);
+            RefreshHeaderAndFooter();
+            return;
+        }
+
+        (Type pageType, string title) = tag switch
+        {
+            "home" => (typeof(HomePage), "Home"),
+            "scenes" => (typeof(ScenesPage), "Scenes & Palettes"),
+            "studio" => (typeof(StudioPage), "Studio"),
+            "routines" => (typeof(RoutinesPage), "Routines & Timers"),
+            "integrations" => (typeof(IntegrationsPage), "Integrations"),
+            "devices" => (typeof(DevicesPage), "Device setup"),
+            "settings" => (typeof(SettingsPage), "Settings"),
+            "about" => (typeof(AboutPage), "About"),
+            _ => (typeof(HomePage), "Home")
+        };
+
+        _currentRootTitle = title;
+        if (ContentFrame.CurrentSourcePageType != pageType)
+        {
+            ContentFrame.Navigate(pageType, null, navTransition);
+        }
+        UpdateHeaderForCurrentTag(animateHeader: prevTag != tag);
+        RefreshHeaderAndFooter();
+    }
+
+    private void UpdateHeaderForCurrentTag(bool animateHeader = false)
+    {
+        bool isDeviceControl = _currentNavTag.StartsWith("device:", StringComparison.Ordinal);
+        ControlHeaderBar.Visibility = isDeviceControl ? Visibility.Visible : Visibility.Collapsed;
+        BreadcrumbHeaderBar.Visibility = isDeviceControl ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!isDeviceControl)
+        {
+            _breadcrumbs.Clear();
+            _breadcrumbs.Add(_currentRootTitle);
+            BreadcrumbBackBtn.Visibility = Visibility.Collapsed;
+            if (animateHeader) PageTransitionHelper.AnimateSlideFadeIn(BreadcrumbHeaderBar, fromX: 0, fromY: 8, durationMs: 170);
+        }
+        else if (animateHeader)
+        {
+            PageTransitionHelper.AnimateSlideFadeIn(ControlHeaderBar, fromX: 0, fromY: 8, durationMs: 170);
+        }
+    }
+
+    private void UpdateHeaderForSubPage(string subTitle)
+    {
+        ControlHeaderBar.Visibility = Visibility.Collapsed;
+        BreadcrumbHeaderBar.Visibility = Visibility.Visible;
+
+        _breadcrumbs.Clear();
+        _breadcrumbs.Add(_currentRootTitle);
+        _breadcrumbs.Add(subTitle);
+        BreadcrumbBackBtn.Visibility = Visibility.Visible;
+        PageTransitionHelper.AnimateSlideFadeIn(BreadcrumbHeaderBar, fromX: 16, fromY: 0, durationMs: 180);
+    }
+
+    private void GoBackFromSubPage()
+    {
+        if (_inPageBackAction is not null)
+        {
+            var back = _inPageBackAction;
+            _inPageBackAction = null;
+            back();
+            UpdateHeaderForCurrentTag(animateHeader: true);
+            return;
+        }
+
+        if (ContentFrame.CanGoBack) ContentFrame.GoBack(PageTransitionHelper.GetBackTransition());
+        UpdateHeaderForCurrentTag(animateHeader: true);
+    }
+
+    private void OnBreadcrumbBackClick(object sender, RoutedEventArgs e) => GoBackFromSubPage();
+
+    private void OnBreadcrumbItemClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args)
+    {
+        if (args.Index == 0 && _breadcrumbs.Count > 1) GoBackFromSubPage();
+    }
+
+    private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool narrow = e.NewSize.Width < 860;
+        HeaderBrightContainer.Width = narrow ? 96 : 138;
+        HeaderGameLabel.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        HeaderStatusCluster.Visibility = e.NewSize.Width < 700 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnEngineStateChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        RebuildSidebarItemsIfChanged(force: false);
+        RefreshHeaderAndFooter();
+    });
+
+    private void OnSelectedDeviceChanged() => DispatcherQueue.TryEnqueue(RefreshHeaderAndFooter);
+
+    private void RefreshHeaderAndFooter()
+    {
+        _suppressHeader = true;
+        try
+        {
+            var engine = AppController.Current.Engine;
+            var snaps = engine.GetDeviceSnapshots();
+            int connected = engine.ConnectedDeviceCount;
+            bool eco = PowerEfficiencyManager.IsEcoQosActive;
+            bool game = engine.IsGameModeActive;
+
+            var selDev = AppController.Current.GetSelectedDevice();
+            var activeSnap = snaps.FirstOrDefault(s => s.Id == selDev?.Id) ?? snaps.FirstOrDefault();
+
+            HeaderLightTitle.Text = activeSnap?.Name ?? "Light";
+            int b = selDev?.Brightness ?? 80;
+            HeaderBrightnessSlider.Value = b;
+            HeaderBrightnessPct.Text = $"{b}%";
+
+            HeaderGameModeBtn.IsChecked = game;
+            bool selectedIsOn = activeSnap?.PowerOn ?? engine.AnyLightOn;
+            HeaderStartStopBtn.Content = selectedIsOn ? "Stop" : "Start";
+
+            if (activeSnap is not null && activeSnap.Status == ConnectionStatus.Connected)
+            {
+                HeaderStatusDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 34, 197, 94));
+                HeaderStatusText.Text = activeSnap.Transport == DeviceTransport.RobobloqUsb ? "USB connected" : "BLE connected";
+            }
+            else
+            {
+                HeaderStatusDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 130, 140, 155));
+                HeaderStatusText.Text = activeSnap?.Status.ToString() ?? "Not connected";
+            }
+
+            if (connected == 0)
+            {
+                FooterSummaryText.Text = eco
+                    ? "Disconnected · Efficiency Mode active"
+                    : "Disconnected · Preview only";
+            }
+            else if (!engine.AnyLightOn)
+            {
+                FooterSummaryText.Text = $"{connected} light{(connected > 1 ? "s" : "")} connected · Standby";
+            }
+            else if (activeSnap is not null)
+            {
+                string sidesText = activeSnap.Transport == DeviceTransport.RobobloqUsb
+                    ? $" · {activeSnap.LedCount} LEDs · {(int)activeSnap.Sides} sides"
+                    : " · BLE";
+                string gmText = game ? $" · Game Mode{(engine.ActiveGameProcess is not null ? $" ({engine.ActiveGameProcess})" : "")}" : "";
+                FooterSummaryText.Text = $"{activeSnap.Name}{sidesText} · {activeSnap.Mode}{gmText}";
+            }
+        }
+        finally { _suppressHeader = false; }
+    }
+
+    private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (_suppressNav) return;
+        if (args.SelectedItemContainer?.Tag is string tag)
+        {
+            NavigateToTag(tag);
+        }
+    }
+
+    private void OnShortcutNav1(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { SelectSidebarByTag("home"); NavigateToTag("home"); e.Handled = true; }
+    private void OnShortcutNav2(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { SelectSidebarByTag("scenes"); NavigateToTag("scenes"); e.Handled = true; }
+    private void OnShortcutNav3(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { SelectSidebarByTag("devices"); NavigateToTag("devices"); e.Handled = true; }
+    private void OnShortcutNav4(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { SelectSidebarByTag("settings"); NavigateToTag("settings"); e.Handled = true; }
+
+    private void OnHeaderBrightnessChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (HeaderBrightnessPct is not null) HeaderBrightnessPct.Text = $"{(int)e.NewValue}%";
+        if (_suppressHeader) return;
+
+        var dev = AppController.Current.GetSelectedDevice();
+        if (dev is null) return;
+        dev.Brightness = (int)e.NewValue;
+        AppController.Current.Engine.NotifyManualBrightnessEdit();
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnHeaderGameModeClick(object sender, RoutedEventArgs e)
+        => AppController.Current.Engine.ToggleManualGameMode();
+
+    private void OnHeaderStartStopClick(object sender, RoutedEventArgs e)
+    {
+        var engine = AppController.Current.Engine;
+        var dev = AppController.Current.GetSelectedDevice();
+        if (dev is null)
+        {
+            _ = engine.SetAllPowerAsync(!engine.AnyLightOn);
+            return;
+        }
+
+        if (dev.SyncGroupId is not null)
+        {
+            var grp = engine.Settings.SyncGroups.FirstOrDefault(g => g.Id == dev.SyncGroupId);
+            if (grp is not null)
+            {
+                bool next = !(grp.PowerOn && dev.PowerOn);
+                grp.PowerOn = next;
+                foreach (var d in engine.Settings.Devices.Where(x => x.SyncGroupId == grp.Id)) d.PowerOn = next;
+                engine.NotifySettingsMutated();
+                return;
+            }
+        }
+
+        _ = engine.SetDevicePowerAsync(dev.Id, !dev.PowerOn);
+    }
+
+    private void OnQuickControlsClick(object sender, RoutedEventArgs e)
+        => AppController.Current.ShowQuickControls(anchorToTray: true);
+
+    private void OnConnectionDetailsOpening(object sender, object e)
+    {
+        var engine = AppController.Current.Engine;
+        var snaps = engine.GetDeviceSnapshots();
+        var lines = new List<string>
+        {
+            $"Efficiency Mode (EcoQoS): {(PowerEfficiencyManager.IsEcoQosActive ? "Active" : "Standard")}",
+            $"Capture Backend: {engine.ActiveCaptureBackend}",
+            $"Game Mode: {(engine.IsGameModeActive ? $"Active ({engine.ActiveGameProcess ?? "Manual"})" : "Off")}",
+            ""
+        };
+        foreach (var s in snaps)
+        {
+            lines.Add($"{s.Name} [{s.Transport}] — {s.Status}");
+            lines.Add($"  FPS: {s.FramesPerSecond:0.0} | Write: {s.Telemetry.LastWriteMs:0.2}ms (avg {s.Telemetry.AverageWriteMs:0.2}ms)");
+            lines.Add($"  Writes: {s.Telemetry.WriteCount} | Errors: {s.Telemetry.WriteErrors} | Missed: {s.Telemetry.MissedDeadlines}");
+        }
+        ConnDetailsBody.Text = string.Join("\n", lines);
+
+        var hist = engine.Settings.RecentHistory.TakeLast(6).Reverse().Select(h => $"{h.Timestamp.LocalDateTime:HH:mm:ss} [{h.Category}] {h.Summary}").ToList();
+        ConnHistoryBody.Text = hist.Count > 0 ? string.Join("\n", hist) : "History recording is off or empty (enable in Settings).";
+    }
+
+    private void OnFooterExportReportClick(object sender, RoutedEventArgs e)
+    {
+        var engine = AppController.Current.Engine;
+        string json = SettingsStore.BuildPrivacyScrubbedDiagnostics(engine.Settings, engine.GetDeviceSnapshots(), PowerEfficiencyManager.IsEcoQosActive);
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        string dir = Directory.Exists(downloads) ? downloads : SettingsStore.DataDirectory;
+        File.WriteAllText(Path.Combine(dir, $"lumensync-report-{DateTime.Now:yyyyMMdd-HHmm}.json"), json);
+    }
+}

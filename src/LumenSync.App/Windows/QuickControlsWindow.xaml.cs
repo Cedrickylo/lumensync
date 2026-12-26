@@ -1,0 +1,340 @@
+using System.Runtime.InteropServices;
+using LumenSync.App.Services;
+using LumenSync.Core.Models;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Graphics;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace LumenSync.App.Windows;
+
+public sealed partial class QuickControlsWindow : Window
+{
+    private const string AllDevicesTag = "__ALL__";
+
+    private readonly AppWindow _appWindow;
+    private readonly IntPtr _hwnd;
+    private string _selectedTargetId = AllDevicesTag;
+    private string _lastComboSig = string.Empty;
+    private bool _suppressEvents = true;
+
+    public QuickControlsWindow()
+    {
+        InitializeComponent();
+
+        _hwnd = WindowNative.GetWindowHandle(this);
+        _appWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(_hwnd));
+        _appWindow.Resize(new SizeInt32(400, 560));
+
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.IsResizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsMinimizable = false;
+            presenter.SetBorderAndTitleBar(true, false);
+            presenter.IsAlwaysOnTop = AppController.Current.Settings.QuickControlsAlwaysOnTop;
+        }
+
+        string icoPath = System.IO.Path.Combine(AppController.Current.IconDirectory, "lumensync.ico");
+        if (File.Exists(icoPath)) _appWindow.SetIcon(icoPath);
+
+        KeepOnTopCheck.IsChecked = AppController.Current.Settings.QuickControlsAlwaysOnTop;
+        Activated += OnWindowActivated;
+
+        AppController.Current.Engine.StateChanged += OnEngineChanged;
+        AppController.Current.Engine.PreviewUpdated += OnPreviewUpdated;
+        Closed += (_, _) =>
+        {
+            Activated -= OnWindowActivated;
+            AppController.Current.Engine.StateChanged -= OnEngineChanged;
+            AppController.Current.Engine.PreviewUpdated -= OnPreviewUpdated;
+        };
+
+        RefreshUi();
+    }
+
+    public void ShowAtTrayPosition(bool anchorToTray)
+    {
+        RefreshUi();
+        PositionRelativeToTray(anchorToTray);
+        _appWindow.Show();
+        Activate();
+        PageTransitionHelper.AnimateSlideFadeIn(QuickRootGrid, fromX: 0, fromY: 14, durationMs: 185);
+    }
+
+    private void PositionRelativeToTray(bool anchorToTray)
+    {
+        try
+        {
+            GetCursorPos(out POINT cursor);
+            IntPtr hMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+            if (hMon == IntPtr.Zero || !GetMonitorInfoW(hMon, ref mi)) return;
+
+            var work = mi.rcWork;
+            int w = _appWindow.Size.Width > 0 ? _appWindow.Size.Width : 400;
+            int h = _appWindow.Size.Height > 0 ? _appWindow.Size.Height : 560;
+            const int margin = 12;
+
+            int x = work.Right - w - margin;
+            int y = work.Bottom - h - margin;
+
+            if (anchorToTray)
+            {
+                x = Math.Clamp(cursor.X - w / 2, work.Left + margin, work.Right - w - margin);
+                if (cursor.X > work.Right - 420 && cursor.Y >= work.Bottom - 160)
+                    x = work.Right - w - margin;
+                if (y < work.Top + margin) y = work.Top + margin;
+            }
+
+            _appWindow.Move(new PointInt32(x, y));
+        }
+        catch { }
+    }
+
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        // Do not auto-hide while the device dropdown popup is open or when Keep on top is checked
+        if (args.WindowActivationState == WindowActivationState.Deactivated
+            && KeepOnTopCheck.IsChecked != true
+            && !QuickDeviceCombo.IsDropDownOpen)
+        {
+            _appWindow.Hide();
+        }
+    }
+
+    private void OnEngineChanged() => DispatcherQueue.TryEnqueue(RefreshUi);
+
+    private void OnPreviewUpdated(IReadOnlyList<LightDeviceSnapshot> snaps) => DispatcherQueue.TryEnqueue(() =>
+    {
+        var snap = _selectedTargetId == AllDevicesTag
+            ? snaps.FirstOrDefault()
+            : snaps.FirstOrDefault(s => s.Id == _selectedTargetId) ?? snaps.FirstOrDefault();
+        RenderMiniBar(snap);
+    });
+
+    private void SyncDeviceComboIfChanged(List<LightDeviceSnapshot> snaps)
+    {
+        string sig = string.Join("|", snaps.Select(s => $"{s.Id}:{s.Name}:{s.Transport}"));
+        if (sig == _lastComboSig || QuickDeviceCombo.IsDropDownOpen) return;
+
+        _lastComboSig = sig;
+        QuickDeviceCombo.Items.Clear();
+        QuickDeviceCombo.Items.Add(new ComboBoxItem { Content = "All Lights", Tag = AllDevicesTag });
+
+        int selIdx = 0;
+        for (int i = 0; i < snaps.Count; i++)
+        {
+            var s = snaps[i];
+            string badge = s.Transport == DeviceTransport.RobobloqUsb ? "USB" : "BLE";
+            QuickDeviceCombo.Items.Add(new ComboBoxItem { Content = $"{s.Name} ({badge})", Tag = s.Id });
+            if (s.Id == _selectedTargetId) selIdx = i + 1;
+        }
+        if (selIdx == 0 && _selectedTargetId != AllDevicesTag) _selectedTargetId = AllDevicesTag;
+        QuickDeviceCombo.SelectedIndex = selIdx;
+    }
+
+    private void RefreshUi()
+    {
+        _suppressEvents = true;
+        try
+        {
+            var engine = AppController.Current.Engine;
+            var snaps = engine.GetDeviceSnapshots();
+            SyncDeviceComboIfChanged(snaps);
+
+            int conn = engine.ConnectedDeviceCount;
+            LightDeviceSnapshot? targetSnap = _selectedTargetId == AllDevicesTag
+                ? snaps.FirstOrDefault()
+                : snaps.FirstOrDefault(s => s.Id == _selectedTargetId);
+
+            if (_selectedTargetId == AllDevicesTag)
+            {
+                ActiveModeTitle.Text = targetSnap?.Mode.ToString() ?? "Off";
+                ConnSubtitle.Text = conn > 0 ? $"Controlling all · {conn} light{(conn > 1 ? "s" : "")} connected" : "Not connected";
+                StartStopBtn.Content = engine.AnyLightOn ? "Stop All" : "Start All";
+                int avgB = engine.Settings.Devices.Count > 0 ? (int)engine.Settings.Devices.Average(d => d.Brightness) : 80;
+                MasterBrightnessSlider.Value = avgB;
+                BrightPctText.Text = $"{avgB}%";
+            }
+            else if (targetSnap is not null)
+            {
+                ActiveModeTitle.Text = targetSnap.Mode.ToString();
+                ConnSubtitle.Text = $"{targetSnap.Name} · {targetSnap.Status}";
+                StartStopBtn.Content = targetSnap.PowerOn ? "Stop" : "Start";
+                MasterBrightnessSlider.Value = targetSnap.Brightness;
+                BrightPctText.Text = $"{targetSnap.Brightness}%";
+            }
+
+            FooterConnText.Text = conn > 0 ? $"{conn} connected{(engine.IsGameModeActive ? " · Game" : "")}" : "Disconnected · Eco";
+
+            // Rebuild uncut 2-column Favorites grid
+            FavoritesGrid.Children.Clear();
+            FavoritesGrid.ColumnDefinitions.Clear();
+            FavoritesGrid.RowDefinitions.Clear();
+
+            var favs = engine.Settings.Scenes.Where(s => s.IsFavorite).OrderBy(s => s.SortOrder).Take(ScenePreset.MaxFavoriteScenes).ToList();
+            if (favs.Count == 0)
+            {
+                FavoritesGrid.Children.Add(new TextBlock
+                {
+                    Text = "Add favorites in Scenes & Palettes.",
+                    Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
+                });
+            }
+            else
+            {
+                FavoritesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                FavoritesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                int rows = (favs.Count + 1) / 2;
+                for (int r = 0; r < rows; r++) FavoritesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                for (int i = 0; i < favs.Count; i++)
+                {
+                    var sc = favs[i];
+                    RgbColor.TryParseHex(sc.PreviewHex, out var c);
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    sp.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B)) });
+                    sp.Children.Add(new TextBlock { Text = sc.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
+
+                    var btn = new Button
+                    {
+                        Content = sp,
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Padding = new Thickness(10, 7, 10, 7)
+                    };
+                    string? targetDev = _selectedTargetId == AllDevicesTag ? null : _selectedTargetId;
+                    btn.Click += (_, _) => _ = engine.ApplySceneAsync(sc.Id, targetDev);
+                    Grid.SetRow(btn, i / 2);
+                    Grid.SetColumn(btn, i % 2);
+                    FavoritesGrid.Children.Add(btn);
+                }
+            }
+
+            RenderMiniBar(targetSnap);
+        }
+        finally { _suppressEvents = false; }
+    }
+
+    private void RenderMiniBar(LightDeviceSnapshot? snap)
+    {
+        MiniLedBar.Children.Clear();
+        MiniLedBar.ColumnDefinitions.Clear();
+        var cols = snap?.CurrentPreviewColors;
+
+        if (snap?.Transport == DeviceTransport.ElkBledomBle)
+        {
+            var c = cols is { Length: > 0 } && snap.PowerOn ? cols[0] : new RgbColor(40, 44, 56);
+            MiniLedBar.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
+            });
+            return;
+        }
+
+        int slots = 28;
+        for (int i = 0; i < slots; i++)
+        {
+            MiniLedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var c = (cols is { Length: > 0 } && snap?.PowerOn == true)
+                ? cols[Math.Clamp(i * cols.Length / slots, 0, cols.Length - 1)]
+                : new RgbColor(36, 40, 50);
+            var cell = new Border
+            {
+                CornerRadius = new CornerRadius(2),
+                Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
+            };
+            Grid.SetColumn(cell, i);
+            MiniLedBar.Children.Add(cell);
+        }
+    }
+
+    private void OnTargetDeviceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        if ((QuickDeviceCombo.SelectedItem as ComboBoxItem)?.Tag is string id)
+        {
+            _selectedTargetId = id;
+            DispatcherQueue.TryEnqueue(RefreshUi);
+        }
+    }
+
+    private void OnOpenMainClick(object sender, RoutedEventArgs e)
+    {
+        _appWindow.Hide();
+        AppController.Current.ShowMainWindow();
+    }
+
+    private void OnEscapePressed(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
+    {
+        _appWindow.Hide();
+        e.Handled = true;
+    }
+
+    private void OnPinChanged(object sender, RoutedEventArgs e)
+    {
+        bool pinned = KeepOnTopCheck.IsChecked == true;
+        AppController.Current.Settings.QuickControlsAlwaysOnTop = pinned;
+        AppController.Current.Engine.SaveSettings();
+        if (_appWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = pinned;
+    }
+
+    private void OnBrightnessChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (BrightPctText is not null) BrightPctText.Text = $"{(int)e.NewValue}%";
+        if (_suppressEvents) return;
+        int val = (int)e.NewValue;
+        if (_selectedTargetId == AllDevicesTag)
+        {
+            foreach (var d in AppController.Current.Settings.Devices) d.Brightness = val;
+        }
+        else
+        {
+            var dev = AppController.Current.Engine.FindDeviceConfig(_selectedTargetId);
+            if (dev is not null) dev.Brightness = val;
+        }
+        AppController.Current.Engine.NotifyManualBrightnessEdit();
+        AppController.Current.Engine.NotifySettingsMutated();
+    }
+
+    private void OnStartStopClick(object sender, RoutedEventArgs e)
+    {
+        var engine = AppController.Current.Engine;
+        if (_selectedTargetId == AllDevicesTag)
+        {
+            _ = engine.SetAllPowerAsync(!engine.AnyLightOn);
+        }
+        else
+        {
+            var dev = engine.FindDeviceConfig(_selectedTargetId);
+            if (dev is not null) _ = engine.SetDevicePowerAsync(dev.Id, !dev.PowerOn);
+        }
+    }
+
+    private void OnModeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string modeStr && Enum.TryParse<LightingMode>(modeStr, out var mode))
+        {
+            var engine = AppController.Current.Engine;
+            if (_selectedTargetId == AllDevicesTag) _ = engine.SetAllModeAsync(mode);
+            else _ = engine.SetDeviceModeAsync(_selectedTargetId, mode);
+        }
+    }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public uint cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+}

@@ -1,0 +1,305 @@
+using System.Runtime.InteropServices;
+using LumenSync.Core.Models;
+
+namespace LumenSync.Hardware.Capture;
+
+/// <summary>
+/// Zero-dependency native Direct3D 11 + DXGI Output Duplication GPU capturer for Game Mode & smooth full-display sync.
+/// Captures DirectX 11/12, Vulkan, and borderless/fullscreen games on the GPU with minimal CPU overhead.
+/// Gracefully returns false on access-lost or unsupported displays so ScreenSampler can fall back seamlessly.
+/// </summary>
+public sealed class DxgiScreenDuplicator : IDisposable
+{
+    private IntPtr _d3dDevice;
+    private IntPtr _d3dContext;
+    private IntPtr _duplication;
+    private IntPtr _stagingTex;
+    private int _width;
+    private int _height;
+    private int _outputIndex = -1;
+    private bool _failedPermanently;
+
+    public bool IsInitialized => _duplication != IntPtr.Zero;
+
+    public unsafe bool TryCaptureIntoGrid(int displayIndex, RgbColor[] destPixels, int gridW, int gridH)
+    {
+        if (_failedPermanently) return false;
+
+        try
+        {
+            if (_duplication == IntPtr.Zero || _outputIndex != displayIndex)
+            {
+                ReleaseDuplication();
+                if (!Initialize(displayIndex))
+                {
+                    return false;
+                }
+            }
+
+            // IDXGIOutputDuplication::AcquireNextFrame (vtable index 8)
+            var acquireNextFrame = (delegate* unmanaged[Stdcall]<IntPtr, uint, out DXGI_OUTDUPL_FRAME_INFO, out IntPtr, int>)GetVtableMethod(_duplication, 8);
+            int hr = acquireNextFrame(_duplication, 8, out _, out IntPtr desktopResource);
+
+            if (hr == DXGI_ERROR_WAIT_TIMEOUT)
+            {
+                // Screen unchanged — previous grid contents are still valid!
+                return _width > 0;
+            }
+            if (hr != 0 || desktopResource == IntPtr.Zero)
+            {
+                if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL)
+                {
+                    ReleaseDuplication();
+                }
+                return false;
+            }
+
+            try
+            {
+                // QueryInterface for ID3D11Texture2D
+                Guid iidTex2D = IID_ID3D11Texture2D;
+                var qi = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)GetVtableMethod(desktopResource, 0);
+                IntPtr desktopTex = IntPtr.Zero;
+                if (qi(desktopResource, &iidTex2D, &desktopTex) != 0 || desktopTex == IntPtr.Zero)
+                    return false;
+
+                try
+                {
+                    EnsureStagingTexture(desktopTex);
+                    if (_stagingTex == IntPtr.Zero) return false;
+
+                    // ID3D11DeviceContext::CopyResource (vtable index 47)
+                    var copyResource = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, void>)GetVtableMethod(_d3dContext, 47);
+                    copyResource(_d3dContext, _stagingTex, desktopTex);
+
+                    // ID3D11DeviceContext::Map (vtable index 14)
+                    var map = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, out D3D11_MAPPED_SUBRESOURCE, int>)GetVtableMethod(_d3dContext, 14);
+                    if (map(_d3dContext, _stagingTex, 0, D3D11_MAP_READ, 0, out var mapped) != 0)
+                        return false;
+
+                    try
+                    {
+                        byte* basePtr = (byte*)mapped.pData;
+                        int pitch = (int)mapped.RowPitch;
+                        for (int gy = 0; gy < gridH; gy++)
+                        {
+                            int sy = Math.Clamp((int)((gy + 0.5) * _height / gridH), 0, _height - 1);
+                            byte* rowPtr = basePtr + sy * pitch;
+                            int rowOffset = gy * gridW;
+                            for (int gx = 0; gx < gridW; gx++)
+                            {
+                                int sx = Math.Clamp((int)((gx + 0.5) * _width / gridW), 0, _width - 1);
+                                byte* px = rowPtr + sx * 4;
+                                destPixels[rowOffset + gx] = new RgbColor(px[2], px[1], px[0]);
+                            }
+                        }
+                        return true;
+                    }
+                    finally
+                    {
+                        // ID3D11DeviceContext::Unmap (vtable index 15)
+                        var unmap = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)GetVtableMethod(_d3dContext, 15);
+                        unmap(_d3dContext, _stagingTex, 0);
+                    }
+                }
+                finally
+                {
+                    ReleaseCom(desktopTex);
+                }
+            }
+            finally
+            {
+                ReleaseCom(desktopResource);
+                // IDXGIOutputDuplication::ReleaseFrame (vtable index 14)
+                var releaseFrame = (delegate* unmanaged[Stdcall]<IntPtr, int>)GetVtableMethod(_duplication, 14);
+                releaseFrame(_duplication);
+            }
+        }
+        catch
+        {
+            ReleaseDuplication();
+            return false;
+        }
+    }
+
+    private unsafe bool Initialize(int displayIndex)
+    {
+        if (_d3dDevice == IntPtr.Zero)
+        {
+            uint[] levels = { 0xB100, 0xB000, 0xA100 }; // 11_1, 11_0, 10_1
+            int hr = D3D11CreateDevice(
+                IntPtr.Zero, D3D_DRIVER_TYPE_HARDWARE, IntPtr.Zero,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                levels, (uint)levels.Length, D3D11_SDK_VERSION,
+                out _d3dDevice, out _, out _d3dContext);
+            if (hr != 0 || _d3dDevice == IntPtr.Zero)
+            {
+                _failedPermanently = true;
+                return false;
+            }
+        }
+
+        Guid iidDxgiDevice = IID_IDXGIDevice;
+        var qiDevice = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)GetVtableMethod(_d3dDevice, 0);
+        IntPtr dxgiDevice = IntPtr.Zero;
+        if (qiDevice(_d3dDevice, &iidDxgiDevice, &dxgiDevice) != 0 || dxgiDevice == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            // IDXGIDevice::GetAdapter (vtable index 7)
+            var getAdapter = (delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, int>)GetVtableMethod(dxgiDevice, 7);
+            if (getAdapter(dxgiDevice, out IntPtr adapter) != 0 || adapter == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                // IDXGIAdapter::EnumOutputs (vtable index 7)
+                var enumOutputs = (delegate* unmanaged[Stdcall]<IntPtr, uint, out IntPtr, int>)GetVtableMethod(adapter, 7);
+                if (enumOutputs(adapter, (uint)Math.Max(0, displayIndex), out IntPtr output) != 0 || output == IntPtr.Zero)
+                {
+                    if (displayIndex == 0 || enumOutputs(adapter, 0, out output) != 0 || output == IntPtr.Zero)
+                        return false;
+                }
+
+                try
+                {
+                    Guid iidOutput1 = IID_IDXGIOutput1;
+                    var qiOut = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)GetVtableMethod(output, 0);
+                    IntPtr output1 = IntPtr.Zero;
+                    if (qiOut(output, &iidOutput1, &output1) != 0 || output1 == IntPtr.Zero)
+                        return false;
+
+                    try
+                    {
+                        // IDXGIOutput1::DuplicateOutput (vtable index 22)
+                        var dupOut = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, out IntPtr, int>)GetVtableMethod(output1, 22);
+                        if (dupOut(output1, _d3dDevice, out _duplication) != 0 || _duplication == IntPtr.Zero)
+                            return false;
+
+                        _outputIndex = displayIndex;
+                        return true;
+                    }
+                    finally { ReleaseCom(output1); }
+                }
+                finally { ReleaseCom(output); }
+            }
+            finally { ReleaseCom(adapter); }
+        }
+        finally { ReleaseCom(dxgiDevice); }
+    }
+
+    private unsafe void EnsureStagingTexture(IntPtr desktopTex)
+    {
+        // ID3D11Texture2D::GetDesc (vtable index 10)
+        var getDesc = (delegate* unmanaged[Stdcall]<IntPtr, out D3D11_TEXTURE2D_DESC, void>)GetVtableMethod(desktopTex, 10);
+        getDesc(desktopTex, out var desc);
+
+        if (_stagingTex != IntPtr.Zero && _width == (int)desc.Width && _height == (int)desc.Height)
+            return;
+
+        ReleaseCom(_stagingTex);
+        _stagingTex = IntPtr.Zero;
+        _width = (int)desc.Width;
+        _height = (int)desc.Height;
+
+        var stagingDesc = desc;
+        stagingDesc.Usage = D3D11_USAGE_STAGING;
+        stagingDesc.BindFlags = 0;
+        stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stagingDesc.MiscFlags = 0;
+
+        // ID3D11Device::CreateTexture2D (vtable index 5)
+        var createTex = (delegate* unmanaged[Stdcall]<IntPtr, ref D3D11_TEXTURE2D_DESC, IntPtr, out IntPtr, int>)GetVtableMethod(_d3dDevice, 5);
+        createTex(_d3dDevice, ref stagingDesc, IntPtr.Zero, out _stagingTex);
+    }
+
+    private void ReleaseDuplication()
+    {
+        ReleaseCom(_stagingTex); _stagingTex = IntPtr.Zero;
+        ReleaseCom(_duplication); _duplication = IntPtr.Zero;
+        _outputIndex = -1;
+        _width = 0; _height = 0;
+    }
+
+    private static unsafe IntPtr GetVtableMethod(IntPtr comPtr, int index)
+    {
+        IntPtr vtable = *(IntPtr*)comPtr;
+        return *((IntPtr*)vtable + index);
+    }
+
+    private static unsafe void ReleaseCom(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return;
+        var release = (delegate* unmanaged[Stdcall]<IntPtr, uint>)GetVtableMethod(ptr, 2);
+        release(ptr);
+    }
+
+    public void Dispose()
+    {
+        ReleaseDuplication();
+        ReleaseCom(_d3dContext); _d3dContext = IntPtr.Zero;
+        ReleaseCom(_d3dDevice); _d3dDevice = IntPtr.Zero;
+    }
+
+    #region D3D11 / DXGI Constants & Structs
+    private const int D3D_DRIVER_TYPE_HARDWARE = 1;
+    private const uint D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20;
+    private const uint D3D11_SDK_VERSION = 7;
+    private const uint D3D11_USAGE_STAGING = 3;
+    private const uint D3D11_CPU_ACCESS_READ = 0x20000;
+    private const uint D3D11_MAP_READ = 1;
+    private const int DXGI_ERROR_WAIT_TIMEOUT = unchecked((int)0x887A0027);
+    private const int DXGI_ERROR_ACCESS_LOST = unchecked((int)0x887A0026);
+    private const int DXGI_ERROR_INVALID_CALL = unchecked((int)0x887A0001);
+
+    private static readonly Guid IID_IDXGIDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
+    private static readonly Guid IID_IDXGIOutput1 = new("00cddea8-939b-4b83-a340-a685226666cc");
+    private static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DXGI_OUTDUPL_FRAME_INFO
+    {
+        public long LastPresentTime;
+        public long LastMouseUpdateTime;
+        public uint AccumulatedFrames;
+        public int RectsCoalesced;
+        public int ProtectedContentMaskedOut;
+        public long PointerPositionX;
+        public long PointerPositionY;
+        public int PointerVisible;
+        public uint TotalMetadataBufferSize;
+        public uint PointerShapeBufferSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_TEXTURE2D_DESC
+    {
+        public uint Width;
+        public uint Height;
+        public uint MipLevels;
+        public uint ArraySize;
+        public uint Format;
+        public uint SampleCount;
+        public uint SampleQuality;
+        public uint Usage;
+        public uint BindFlags;
+        public uint CPUAccessFlags;
+        public uint MiscFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_MAPPED_SUBRESOURCE
+    {
+        public IntPtr pData;
+        public uint RowPitch;
+        public uint DepthPitch;
+    }
+
+    [DllImport("d3d11.dll")]
+    private static extern int D3D11CreateDevice(
+        IntPtr pAdapter, int driverType, IntPtr software, uint flags,
+        [In] uint[] pFeatureLevels, uint featureLevels, uint sdkVersion,
+        out IntPtr ppDevice, out uint pFeatureLevel, out IntPtr ppImmediateContext);
+    #endregion
+}

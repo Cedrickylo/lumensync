@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="src/LumenSync.App/Assets/lumensync-logo.svg" alt="LumenSync Logo" width="96" height="96" />
+
 # LumenSync
 
 **Lightweight, local-first native Windows 11 lighting studio unifying Robobloq USB monitor backlights and ELK-BLEDOM Bluetooth LE RGB strips.**
@@ -231,7 +233,8 @@ lumensync/
 │       ├── LumenSync.App.csproj         # net8.0-windows10.0.22621.0, WinExe, x64, Windows App SDK 1.8
 │       ├── app.manifest                 # PerMonitorV2 DPI awareness, asInvoker, Win10/11 compatibility
 │       ├── Assets/
-│       │   └── lumensync.ico            # Application & installer icon
+│       │   ├── lumensync.ico            # Application & installer icon
+│       │   └── lumensync-logo.svg       # Vector app logo for documentation & GitHub README
 │       ├── App.xaml / App.xaml.cs       # Global styles, single-instance mutex, --minimized CLI, crash logger
 │       ├── MainWindow.xaml / .cs        # Mica BaseAlt shell, NavigationView, BreadcrumbBar, status bar
 │       ├── Pages/                       # Home, Control, Scenes, Studio, Routines, Devices, Settings, About

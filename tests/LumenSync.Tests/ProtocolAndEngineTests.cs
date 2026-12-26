@@ -229,4 +229,32 @@ public sealed class ProtocolAndEngineTests
         Assert.True(settings.Comfort.SmoothColorTransitions);
         Assert.InRange(settings.Comfort.ColorTransitionMs, 120, 1200);
     }
+
+    [Fact]
+    public void DeviceColorSmoother_EliminatesFirstFrameJumpAndConvergesWithoutOvershoot()
+    {
+        var smoother = new DeviceColorSmoother();
+        smoother.ResetTo(RgbColor.Black, 1);
+
+        var target = new[] { new RgbColor(255, 120, 40) };
+        var output = new RgbColor[1];
+        double smoothTime = DeviceColorSmoother.SliderToSmoothTimeSeconds(0.45); // ~0.40s
+
+        // Frame 1 at 60 FPS (~16.7ms): must NOT snap/jump (should move < 5% on frame 1!)
+        smoother.Step(target, output, smoothTime, 1.0 / 60.0);
+        Assert.InRange(output[0].R, (byte)1, (byte)12);
+
+        // Over 120 frames (~2.0s), must glide monotonically to exact target with zero overshoot
+        byte prevR = output[0].R;
+        bool settled = false;
+        for (int f = 0; f < 120; f++)
+        {
+            settled = smoother.Step(target, output, smoothTime, 1.0 / 60.0);
+            Assert.True(output[0].R >= prevR, "Must glide monotonically without bouncing");
+            Assert.True(output[0].R <= target[0].R, "Must not overshoot target");
+            prevR = output[0].R;
+        }
+        Assert.True(settled);
+        Assert.Equal(target[0], output[0]);
+    }
 }

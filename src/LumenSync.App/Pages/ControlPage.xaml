@@ -238,7 +238,7 @@
                                     <FontIcon Glyph="&#xE72C;" FontSize="12" />
                                 </Button>
                             </Grid>
-                            <Slider x:Name="ScreenSmoothSlider" Header="Color smoothing" Minimum="0" Maximum="0.90" StepFrequency="0.02" Value="0.45" ValueChanged="OnScreenSliderChanged" />
+                            <Slider x:Name="ScreenSmoothSlider" Header="Color smoothing" Minimum="0" Maximum="0.95" StepFrequency="0.02" Value="0.55" ValueChanged="OnScreenSliderChanged" />
                             <ToggleSwitch x:Name="BlackBarToggle" Header="Exclude black bars" Toggled="OnScreenSettingChanged" />
                             <Expander Header="Advanced">
                                 <StackPanel Spacing="10">

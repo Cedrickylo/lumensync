@@ -33,6 +33,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private readonly ConcurrentDictionary<string, ILightDeviceTransport> _transports = new();
     private readonly ConcurrentDictionary<string, RgbColor[]> _prevColors = new();
     private readonly ConcurrentDictionary<string, RgbColor[]> _previewColors = new();
+    private readonly ConcurrentDictionary<string, DeviceColorSmoother> _smoothers = new();
     private readonly ConcurrentDictionary<string, DeviceTransitionState> _transitions = new();
     private readonly ConcurrentDictionary<string, double> _deviceFps = new();
     private readonly ConcurrentDictionary<string, long> _lastFrameTicks = new();
@@ -285,6 +286,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     if (_transports.TryRemove(existing.Id, out var removed))
                     {
                         _transitions.TryRemove(existing.Id, out _);
+                        _smoothers.TryRemove(existing.Id, out _);
                         _previewColors[existing.Id] = new[] { RgbColor.Black };
                         await removed.DisposeAsync().ConfigureAwait(false);
                         RecordHistory("USB", $"{existing.Name} disconnected");
@@ -1053,6 +1055,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         if (status == ConnectionStatus.Disconnected)
         {
             _transitions.TryRemove(transport.Id, out _);
+            _smoothers.TryRemove(transport.Id, out _);
             _previewColors[transport.Id] = new[] { RgbColor.Black };
         }
         EvaluatePowerAndLoopState();
@@ -1312,6 +1315,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     {
         var audioSamples = new float[AudioFftAnalyzer.FftSize];
         double lastLoopSec = _clock.Elapsed.TotalSeconds;
+        double lastScreenCaptureSec = -10.0;
+        SampledScreenGrid? cachedScreenGrid = null;
         long lastPreviewPush = 0;
 
         while (!ct.IsCancellationRequested)
@@ -1373,18 +1378,23 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
 
             bool gameMode = IsGameModeActive;
+            bool onBattery = Settings.BatterySaverFpsCap && PowerEfficiencyManager.IsOnBatteryPower();
+            int captureFps = targetFps;
             if (gameMode)
             {
-                targetFps = Math.Clamp(Settings.GameMode.GameTargetFps, 15, 60);
+                captureFps = Math.Clamp(Settings.GameMode.GameTargetFps, 15, 60);
             }
-            else if (!_transitions.IsEmpty)
+            if (onBattery)
             {
-                // Run silky ~48 FPS while smooth color/power transitions are in flight
-                targetFps = Math.Max(targetFps, 48);
+                captureFps = Math.Min(captureFps, 20);
             }
-            if (Settings.BatterySaverFpsCap && PowerEfficiencyManager.IsOnBatteryPower())
+
+            // Decouple LED interpolation rate (55-60 FPS on AC, 30 FPS on battery) from screen capture FPS
+            // so smooth spring color transitions glide effortlessly with zero stepping or extra capture CPU cost!
+            int renderFps = Math.Max(captureFps, onBattery ? 30 : 55);
+            if (!_transitions.IsEmpty && !onBattery)
             {
-                targetFps = Math.Min(targetFps, 20);
+                renderFps = Math.Max(renderFps, 55);
             }
 
             if (anyPcLoad)
@@ -1392,9 +1402,21 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 _telemetryWatcher.SampleSystemLoad();
             }
 
-            SampledScreenGrid? screenGrid = anyScreen && primaryScreenSettings is not null
-                ? _screenSampler.Capture(primaryScreenSettings, preferDxgi: Settings.GameMode.PreferDxgiCapture || gameMode)
-                : null;
+            SampledScreenGrid? screenGrid = null;
+            if (anyScreen && primaryScreenSettings is not null)
+            {
+                double captureInterval = 1.0 / Math.Max(10, captureFps);
+                if (cachedScreenGrid is null || (nowSec - lastScreenCaptureSec) >= captureInterval - 0.002)
+                {
+                    cachedScreenGrid = _screenSampler.Capture(primaryScreenSettings, preferDxgi: Settings.GameMode.PreferDxgiCapture || gameMode);
+                    lastScreenCaptureSec = nowSec;
+                }
+                screenGrid = cachedScreenGrid;
+            }
+            else
+            {
+                cachedScreenGrid = null;
+            }
 
             AudioAnalysisFrame? audioFrame = null;
             if (anyAudio)
@@ -1466,6 +1488,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     if (rawT >= 1.0)
                     {
                         _transitions.TryRemove(item.Cfg.Id, out _);
+                        _smoothers.GetOrAdd(item.Cfg.Id, _ => new DeviceColorSmoother()).ResetTo(RgbColor.Black, offLeds);
                         await item.Tr.SendPowerAsync(false, item.Cfg.Calibration, ct).ConfigureAwait(false);
                         _previewColors[item.Cfg.Id] = new[] { RgbColor.Black };
                         anyTransitionCompleted = true;
@@ -1539,6 +1562,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     _prevColors[item.Cfg.Id] = prev;
                 }
 
+                var smoother = _smoothers.GetOrAdd(item.Cfg.Id, _ => new DeviceColorSmoother());
+
                 if (transition is not null)
                 {
                     // Smooth cubic ease-out color/brightness/mode crossfade from StartDisplayColors -> target
@@ -1565,6 +1590,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                         logical[i] = item.Cfg.Calibration.ColorMatrix.Apply(blended).RemapChannels(item.Cfg.Calibration.ChannelOrder);
                     }
 
+                    smoother.SyncFromDisplay(previewCopy);
                     if (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming)
                     {
                         _previewColors[item.Cfg.Id] = previewCopy;
@@ -1578,32 +1604,66 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 }
                 else
                 {
-                    // Temporal smoothing (Screen/Blend + Effects smoothing; Direct-React tighter curve when Game Mode is active)
-                    if (item.Mode is LightingMode.Screen or LightingMode.Blend or LightingMode.Effects)
+                    // Compute post-brightness target display RGBs cleanly (no pre/post-brightness mismatch!)
+                    int cappedBright = Math.Min(Math.Clamp(effectiveBright, 0, 100), Math.Clamp(Settings.Comfort.MaxBrightnessCeiling, 10, 100));
+                    double targetScale = cappedBright / 100.0;
+                    byte minGlow = (byte)Math.Clamp(Math.Round(Settings.Comfort.MinimumAmbientGlow / 100.0 * 255.0), 0, 51);
+
+                    var targetDisp = new RgbColor[ledCount];
+                    for (int i = 0; i < ledCount; i++)
                     {
-                        double rawSmooth = item.Mode == LightingMode.Effects
-                            ? item.Tuning.Effects.Smoothing
-                            : item.Tuning.Screen.Smoothing;
-                        double smooth = gameMode && Settings.GameMode.DirectReactCurve && item.Mode is LightingMode.Screen or LightingMode.Blend
-                            ? Math.Min(0.20, rawSmooth)
-                            : Math.Clamp(rawSmooth, 0.0, 0.92);
-                        if (smooth > 0.01)
+                        var c = logical[i].Scale(targetScale);
+                        if (minGlow > 0 && c.R < minGlow && c.G < minGlow && c.B < minGlow)
+                            c = new RgbColor(Math.Max(c.R, minGlow), Math.Max(c.G, minGlow), Math.Max(c.B, minGlow));
+                        targetDisp[i] = c;
+                    }
+
+                    // Critically damped float spring smoother: eliminates first-frame color jumps on sudden screen cuts!
+                    double smoothTimeSec = 0.0;
+                    if (item.Mode is LightingMode.Screen or LightingMode.Blend)
+                    {
+                        double slider = Math.Clamp(item.Tuning.Screen.Smoothing, 0.0, 0.95);
+                        double baseTime = DeviceColorSmoother.SliderToSmoothTimeSeconds(slider);
+                        if (gameMode && Settings.GameMode.DirectReactCurve)
                         {
-                            for (int i = 0; i < logical.Length; i++)
-                                logical[i] = RgbColor.Lerp(logical[i], prev[i], smooth);
+                            smoothTimeSec = Math.Min(0.11, baseTime);
+                        }
+                        else if (Settings.Comfort.SmoothColorTransitions && slider > 0.01)
+                        {
+                            double comfortFloor = Math.Clamp(Settings.Comfort.ColorTransitionMs, 80, 2000) / 1000.0 * 0.72;
+                            smoothTimeSec = Math.Max(baseTime, comfortFloor);
+                        }
+                        else
+                        {
+                            smoothTimeSec = baseTime;
                         }
                     }
-
-                    // Skip UI preview allocations while gaming if configured
-                    if (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming)
+                    else if (item.Mode == LightingMode.Effects)
                     {
-                        var previewCopy = new RgbColor[ledCount];
-                        double previewScale = Math.Min(effectiveBright, Settings.Comfort.MaxBrightnessCeiling) / 100.0;
-                        for (int i = 0; i < ledCount; i++) previewCopy[i] = logical[i].Scale(previewScale);
-                        _previewColors[item.Cfg.Id] = previewCopy;
+                        smoothTimeSec = DeviceColorSmoother.SliderToSmoothTimeSeconds(item.Tuning.Effects.Smoothing);
+                    }
+                    else if (item.Mode is LightingMode.PcLoad or LightingMode.Circadian or LightingMode.Studio)
+                    {
+                        smoothTimeSec = Settings.Comfort.SmoothColorTransitions ? 0.28 : 0.0;
                     }
 
-                    EffectRenderer.ApplyPostProcessing(logical, prev, effectiveBright, Settings.Comfort, item.Cfg.Calibration, dt, applyChannelRemap: true);
+                    double maxSpeed = Settings.Comfort.FlashSofteningEnabled
+                        ? Math.Max(20.0, Settings.Comfort.MaxChangePerSecond)
+                        : double.PositiveInfinity;
+
+                    var smoothedDisp = new RgbColor[ledCount];
+                    smoother.Step(targetDisp, smoothedDisp, smoothTimeSec, dt, maxSpeed);
+
+                    for (int i = 0; i < ledCount; i++)
+                    {
+                        prev[i] = smoothedDisp[i];
+                        logical[i] = item.Cfg.Calibration.ColorMatrix.Apply(smoothedDisp[i]).RemapChannels(item.Cfg.Calibration.ChannelOrder);
+                    }
+
+                    if (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming)
+                    {
+                        _previewColors[item.Cfg.Id] = smoothedDisp;
+                    }
                 }
 
                 var calForSend = item.Cfg.Calibration;
@@ -1658,7 +1718,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 EvaluatePowerAndLoopState();
             }
 
-            int delayMs = Math.Clamp(1000 / Math.Max(10, targetFps), 14, 100);
+            int delayMs = Math.Clamp(1000 / Math.Max(10, renderFps), 14, 100);
             double frameElapsedMs = (_clock.Elapsed.TotalSeconds - nowSec) * 1000.0;
             if (frameElapsedMs > delayMs * 1.8)
             {

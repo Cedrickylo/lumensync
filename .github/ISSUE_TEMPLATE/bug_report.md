@@ -24,7 +24,7 @@ What you expected to happen.
 
 - **LumenSync Version:** *(e.g., `1.0.0`, installed via Inno Setup or built from source)*
 - **Windows Version & Build:** *(e.g., Windows 11 24H2 Build 26100 — check `winver` or About page)*
-- **.NET 8 Desktop Runtime / Windows App Runtime 1.8 Installed?:** Yes / No
+- **.NET 11 Desktop Runtime / Windows App Runtime 1.8 Installed?:** Yes / No
 - **Connected Lighting Hardware:**
   - [ ] Robobloq USB HID (`VID 1A86 : PID FE07`) — LED count: `___`
   - [ ] ELK-BLEDOM / ELK-BLEDOB / MELK BLE Strip — Device prefix: `___`

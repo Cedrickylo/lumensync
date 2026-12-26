@@ -8,7 +8,7 @@ namespace LumenSync.Hardware.System;
 /// Manages Windows Efficiency Mode (EcoQoS), working-set memory trimming, battery status,
 /// user-level startup registration, and native dark theme detection.
 /// </summary>
-public static class PowerEfficiencyManager
+public static partial class PowerEfficiencyManager
 {
     private const int ProcessPowerThrottling = 4; // Win32 PROCESS_INFORMATION_CLASS::ProcessPowerThrottling = 4
     private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
@@ -177,30 +177,35 @@ public static class PowerEfficiencyManager
         public uint BatteryFullLifeTime;
     }
 
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
+    [LibraryImport("kernel32.dll")]
+    private static partial IntPtr GetCurrentProcess();
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessInformation(IntPtr hProcess, int processInformationClass, ref PROCESS_POWER_THROTTLING_STATE processInformation, uint processInformationSize);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetProcessInformation(IntPtr hProcess, int processInformationClass, ref PROCESS_POWER_THROTTLING_STATE processInformation, uint processInformationSize);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetProcessWorkingSetSizeEx(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize, uint flags);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetProcessWorkingSetSizeEx(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize, uint flags);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
 
-    [DllImport("uxtheme.dll", EntryPoint = "#135", SetLastError = true)]
-    private static extern int SetPreferredAppMode(PreferredAppMode preferredAppMode);
+    [LibraryImport("uxtheme.dll", EntryPoint = "#135", SetLastError = true)]
+    private static partial int SetPreferredAppMode(PreferredAppMode preferredAppMode);
 
-    [DllImport("uxtheme.dll", EntryPoint = "#136", SetLastError = true)]
-    private static extern void FlushMenuThemes();
+    [LibraryImport("uxtheme.dll", EntryPoint = "#136", SetLastError = true)]
+    private static partial void FlushMenuThemes();
 
-    [DllImport("uxtheme.dll", EntryPoint = "#133", SetLastError = true)]
-    private static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
+    [LibraryImport("uxtheme.dll", EntryPoint = "#133", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AllowDarkModeForWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool allow);
 
-    [DllImport("dwmapi.dll", PreserveSig = true)]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 }

@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using LumenSync.Core.Models;
 
 namespace LumenSync.Core.Engine;
@@ -13,12 +12,7 @@ public enum SceneConflictAction
 
 public static class SettingsStore
 {
-    public static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter() }
-    };
+    public static JsonSerializerOptions JsonOptions => LumenSyncJsonContext.Default.Options;
 
     public static string DataDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LumenSync");
@@ -37,7 +31,7 @@ public static class SettingsStore
             try
             {
                 var json = File.ReadAllText(SettingsPath);
-                settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+                settings = JsonSerializer.Deserialize(json, LumenSyncJsonContext.Default.AppSettings) ?? new AppSettings();
             }
             catch
             {
@@ -57,9 +51,21 @@ public static class SettingsStore
     {
         Directory.CreateDirectory(DataDirectory);
         var tempPath = SettingsPath + ".tmp";
-        var json = JsonSerializer.Serialize(settings, JsonOptions);
+        var json = JsonSerializer.Serialize(settings, LumenSyncJsonContext.Default.AppSettings);
         File.WriteAllText(tempPath, json);
         File.Move(tempPath, SettingsPath, overwrite: true);
+    }
+
+    public static ModeTuningSet CloneTuning(ModeTuningSet tuning)
+    {
+        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(tuning, LumenSyncJsonContext.Default.ModeTuningSet);
+        return JsonSerializer.Deserialize(utf8, LumenSyncJsonContext.Default.ModeTuningSet) ?? new ModeTuningSet();
+    }
+
+    public static ScenePreset CloneScene(ScenePreset scene)
+    {
+        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(scene, LumenSyncJsonContext.Default.ScenePreset);
+        return JsonSerializer.Deserialize(utf8, LumenSyncJsonContext.Default.ScenePreset) ?? new ScenePreset();
     }
 
     public static void EnsureDefaults(AppSettings settings)
@@ -204,7 +210,7 @@ public static class SettingsStore
             {
                 Scenes = current.Scenes,
                 Palettes = current.Palettes
-            }, JsonOptions));
+            }, LumenSyncJsonContext.Default.ScenePaletteExportBundle));
         }
         catch { }
 
@@ -254,29 +260,37 @@ public static class SettingsStore
     /// <summary>Exports a privacy-scrubbed diagnostic summary (omits screen content, audio, file paths, and device IDs).</summary>
     public static string BuildPrivacyScrubbedDiagnostics(AppSettings settings, IReadOnlyList<LightDeviceSnapshot> snapshots, bool ecoQosActive)
     {
-        var payload = new
+        var devices = new List<DiagnosticsDeviceEntry>(snapshots.Count);
+        for (int i = 0; i < snapshots.Count; i++)
         {
-            app = "LumenSync",
-            version = "1.0.0",
-            osVersion = Environment.OSVersion.VersionString,
-            ecoQosActive,
-            deviceCount = snapshots.Count,
-            devices = snapshots.Select((d, i) => new
+            var d = snapshots[i];
+            devices.Add(new DiagnosticsDeviceEntry
             {
-                slot = i + 1,
-                transport = d.Transport.ToString(),
-                status = d.Status.ToString(),
-                mode = d.Mode.ToString(),
-                ledCount = d.LedCount,
-                powerOn = d.PowerOn,
-                grouped = d.SyncGroupId is not null,
-                fps = Math.Round(d.FramesPerSecond, 1)
-            }),
-            sceneCount = settings.Scenes.Count,
-            scheduleCount = settings.Schedules.Count,
-            appRuleCount = settings.AppRules.Count,
-            cs2TelemetryEnabled = settings.Integrations.Cs2TelemetryEnabled
+                Slot = i + 1,
+                Transport = d.Transport.ToString(),
+                Status = d.Status.ToString(),
+                Mode = d.Mode.ToString(),
+                LedCount = d.LedCount,
+                PowerOn = d.PowerOn,
+                Grouped = d.SyncGroupId is not null,
+                Fps = Math.Round(d.FramesPerSecond, 1)
+            });
+        }
+
+        var payload = new DiagnosticsReport
+        {
+            App = "LumenSync",
+            Version = "1.0.0",
+            Runtime = $".NET {Environment.Version.Major}.{Environment.Version.Minor}",
+            OsVersion = Environment.OSVersion.VersionString,
+            EcoQosActive = ecoQosActive,
+            DeviceCount = snapshots.Count,
+            Devices = devices,
+            SceneCount = settings.Scenes.Count,
+            ScheduleCount = settings.Schedules.Count,
+            AppRuleCount = settings.AppRules.Count,
+            Cs2TelemetryEnabled = settings.Integrations.Cs2TelemetryEnabled
         };
-        return JsonSerializer.Serialize(payload, JsonOptions);
+        return JsonSerializer.Serialize(payload, LumenSyncJsonContext.Default.DiagnosticsReport);
     }
 }

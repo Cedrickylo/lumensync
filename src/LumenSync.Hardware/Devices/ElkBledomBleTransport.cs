@@ -16,6 +16,7 @@ namespace LumenSync.Hardware.Devices;
 public sealed class ElkBledomBleTransport : ILightDeviceTransport
 {
     private readonly SemaphoreSlim _ioLock = new(1, 1);
+    private readonly byte[] _colorTxBuffer = new byte[ElkBledomProtocol.FrameLength];
     private readonly ulong _bluetoothAddress;
     private BluetoothLEDevice? _bleDevice;
     private GattDeviceService? _service;
@@ -54,9 +55,18 @@ public sealed class ElkBledomBleTransport : ILightDeviceTransport
 
     public static string FormatBluetoothAddress(ulong address)
     {
-        return string.Join(":", Enumerable.Range(0, 6)
-            .Reverse()
-            .Select(i => ((address >> (i * 8)) & 0xFF).ToString("X2")));
+        return string.Create(17, address, static (span, addr) =>
+        {
+            const string hex = "0123456789ABCDEF";
+            int pos = 0;
+            for (int i = 5; i >= 0; i--)
+            {
+                byte b = (byte)((addr >> (i * 8)) & 0xFF);
+                span[pos++] = hex[b >> 4];
+                span[pos++] = hex[b & 0x0F];
+                if (i > 0) span[pos++] = ':';
+            }
+        });
     }
 
     /// <summary>
@@ -222,8 +232,7 @@ public sealed class ElkBledomBleTransport : ILightDeviceTransport
         }
 
         // Color already passed through ColorMatrix & ChannelOrder in Engine, pass ChannelOrder.Rgb here to avoid double-remap
-        var packet = ElkBledomProtocol.BuildColor(color, ChannelOrder.Rgb, calibration.ElkVariant);
-        bool ok = await WriteRawAsync(packet, bypassThrottle: false, ct).ConfigureAwait(false);
+        bool ok = await WriteColorAsync(color, calibration.ElkVariant, bypassThrottle: false, ct).ConfigureAwait(false);
         if (ok)
         {
             _lastColorSent = color;
@@ -262,11 +271,39 @@ public sealed class ElkBledomBleTransport : ILightDeviceTransport
         return ok1 && ok2;
     }
 
+    private async Task<bool> WriteColorAsync(RgbColor color, ElkProtocolVariant variant, bool bypassThrottle, CancellationToken ct)
+    {
+        if (!await _ioLock.WaitAsync(bypassThrottle ? 500 : 10, ct).ConfigureAwait(false))
+            return true; // Drop stale frame rather than queuing BLE lag
+
+        try
+        {
+            ElkBledomProtocol.WriteColor(_colorTxBuffer, color, ChannelOrder.Rgb, variant);
+            return await WriteLockedAsync(_colorTxBuffer, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+
     private async Task<bool> WriteRawAsync(byte[] payload, bool bypassThrottle, CancellationToken ct)
     {
         if (!await _ioLock.WaitAsync(bypassThrottle ? 500 : 10, ct).ConfigureAwait(false))
             return true; // Drop stale frame rather than queuing BLE lag
 
+        try
+        {
+            return await WriteLockedAsync(payload, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+
+    private async Task<bool> WriteLockedAsync(byte[] payload, CancellationToken ct)
+    {
         try
         {
             if (_writeChar is null) return false;
@@ -282,7 +319,7 @@ public sealed class ElkBledomBleTransport : ILightDeviceTransport
                 SetStatus(ConnectionStatus.Disconnected, $"BLE write failed: {status}");
                 return false;
             }
-            double ms = (Stopwatch.GetTimestamp() - startTs) * 1000.0 / Stopwatch.Frequency;
+            double ms = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
             Telemetry.LastWriteMs = ms;
             Telemetry.WriteCount++;
             Telemetry.AverageWriteMs = Telemetry.WriteCount == 1 ? ms : Telemetry.AverageWriteMs * 0.85 + ms * 0.15;
@@ -292,10 +329,6 @@ public sealed class ElkBledomBleTransport : ILightDeviceTransport
         {
             SetStatus(ConnectionStatus.Disconnected, ex.Message);
             return false;
-        }
-        finally
-        {
-            _ioLock.Release();
         }
     }
 

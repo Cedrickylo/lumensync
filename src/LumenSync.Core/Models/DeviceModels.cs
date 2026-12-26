@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace LumenSync.Core.Models;
 
 public enum DeviceTransport
@@ -48,6 +50,8 @@ public enum ElkProtocolVariant
 
 public sealed class DeviceCalibration
 {
+    private static readonly ConcurrentDictionary<(int Count, StripSidesCoverage Sides, int AspectBits), (float X, float Y)[]> PositionCache = new();
+
     // Robobloq addressable strip parameters (1-127 LEDs)
     public int LedCount { get; set; } = 65;
     public StripSidesCoverage Sides { get; set; } = StripSidesCoverage.ThreeSidesArch;
@@ -70,6 +74,20 @@ public sealed class DeviceCalibration
     public int BleMaxHz { get; set; } = 18;
     public int BleDeltaThreshold { get; set; } = 2;
     public string CalibrationNotes { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Returns a cached read-only span of normalized (x, y) perimeter coordinates (0..1) to avoid
+    /// per-frame array allocations during Screen Sync.
+    /// </summary>
+    public static ReadOnlySpan<(float X, float Y)> GetCachedStripPositions(int count, StripSidesCoverage sides, float aspect = 16f / 9f)
+    {
+        int clampedCount = Math.Clamp(count, 1, 127);
+        float clampedAspect = Math.Clamp(aspect, 0.5f, 4.0f);
+        int aspectBits = BitConverter.SingleToInt32Bits(clampedAspect);
+        return PositionCache.GetOrAdd(
+            (clampedCount, sides, aspectBits),
+            static key => ComputeStripPositions(key.Count, key.Sides, BitConverter.Int32BitsToSingle(key.AspectBits)));
+    }
 
     /// <summary>
     /// Computes normalized (x, y) perimeter coordinates (0..1) around a display with the given aspect ratio,

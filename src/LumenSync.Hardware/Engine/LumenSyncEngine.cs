@@ -28,7 +28,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         public bool PowerOffAtEnd { get; init; }
     }
 
-    private readonly object _stateLock = new();
+    private readonly global::System.Threading.Lock _stateLock = new();
     private readonly SemaphoreSlim _usbRefreshLock = new(1, 1);
     private readonly ConcurrentDictionary<string, ILightDeviceTransport> _transports = new();
     private readonly ConcurrentDictionary<string, RgbColor[]> _prevColors = new();
@@ -99,7 +99,26 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     }
 
     public int ConnectedDeviceCount => _transports.Values.Count(t => t.Status == ConnectionStatus.Connected);
-    public bool AnyLightOn => GetDeviceSnapshots().Any(d => d.Status == ConnectionStatus.Connected && d.PowerOn && !d.ReleasedForHandoff && d.Mode != LightingMode.Off);
+
+    public bool AnyLightOn
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                foreach (var cfg in Settings.Devices)
+                {
+                    if (cfg.ReleasedForHandoff) continue;
+                    if (!_transports.TryGetValue(cfg.Id, out var tr) || tr.Status != ConnectionStatus.Connected)
+                        continue;
+                    var (power, mode, _, _) = ResolveEffectiveTarget(cfg);
+                    if (power && mode != LightingMode.Off)
+                        return true;
+                }
+                return false;
+            }
+        }
+    }
 
     public async Task StartAsync()
     {
@@ -574,7 +593,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         string targetDir = Directory.Exists(downloads) ? downloads : SettingsStore.DataDirectory;
         string path = Path.Combine(targetDir, $"lumensync-handoff-{DateTime.Now:yyyyMMdd-HHmm}.json");
-        File.WriteAllText(path, JsonSerializer.Serialize(bundle, SettingsStore.JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(bundle, LumenSyncJsonContext.Default.UsbHandoffBundle));
 
         RecordHistory("Handoff", $"Released {cfg.Name} and exported handoff bundle");
         EvaluatePowerAndLoopState();
@@ -862,7 +881,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             bool isCapture = scene.Mode is LightingMode.Screen or LightingMode.Music or LightingMode.Blend;
             if (isCapture && !allowCaptureModes) return;
 
-            var tuningCopyJson = JsonSerializer.Serialize(scene.Tuning, SettingsStore.JsonOptions);
+            byte[] tuningCopyUtf8 = JsonSerializer.SerializeToUtf8Bytes(scene.Tuning, LumenSyncJsonContext.Default.ModeTuningSet);
 
             IEnumerable<LightDeviceConfig> targets = targetDeviceId is not null
                 ? Settings.Devices.Where(d => d.Id == targetDeviceId)
@@ -873,7 +892,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 d.PowerOn = true;
                 d.Mode = scene.Mode;
                 d.Brightness = scene.Brightness;
-                d.Tuning = JsonSerializer.Deserialize<ModeTuningSet>(tuningCopyJson, SettingsStore.JsonOptions) ?? new ModeTuningSet();
+                d.Tuning = JsonSerializer.Deserialize(tuningCopyUtf8, LumenSyncJsonContext.Default.ModeTuningSet) ?? new ModeTuningSet();
             }
 
             if (targetDeviceId is null)
@@ -882,7 +901,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 {
                     g.PowerOn = true;
                     g.Mode = scene.Mode;
-                    g.Tuning = JsonSerializer.Deserialize<ModeTuningSet>(tuningCopyJson, SettingsStore.JsonOptions) ?? new ModeTuningSet();
+                    g.Tuning = JsonSerializer.Deserialize(tuningCopyUtf8, LumenSyncJsonContext.Default.ModeTuningSet) ?? new ModeTuningSet();
                 }
             }
         }
@@ -1013,7 +1032,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         Directory.CreateDirectory(SettingsStore.SequencesDirectory);
         string safeName = $"seq_{DateTime.Now:yyyyMMdd_HHmmss}.json";
         string path = Path.Combine(SettingsStore.SequencesDirectory, safeName);
-        File.WriteAllText(path, JsonSerializer.Serialize(_activeRecording, SettingsStore.JsonOptions));
+        File.WriteAllText(path, JsonSerializer.Serialize(_activeRecording, LumenSyncJsonContext.Default.RgbSequenceRecording));
         _loadedSequences[path] = _activeRecording;
         _activeRecording = null;
         StateChanged?.Invoke();
@@ -1379,6 +1398,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         var targetDispBuf = new RgbColor[127];
         var smoothedDispBuf = new RgbColor[127];
         var physicalBuf = new RgbColor[127];
+        var gameBleCal = new DeviceCalibration();
+        var cueZone = new StudioZone();
         double lastLoopSec = _clock.Elapsed.TotalSeconds;
         double lastScreenCaptureSec = -10.0;
         SampledScreenGrid? cachedScreenGrid = null;
@@ -1408,6 +1429,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             bool anyPcLoad = false;
             AudioInputSource audioSrc = AudioInputSource.SystemLoopback;
             ScreenModeSettings? primaryScreenSettings = null;
+            MusicModeSettings? primaryMusicSettings = null;
             int targetFps = 30;
 
             lock (_stateLock)
@@ -1431,6 +1453,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     {
                         anyAudio = true;
                         audioSrc = t.Tuning.Music.AudioSource;
+                        primaryMusicSettings ??= t.Tuning.Music;
                     }
                     if (t.Mode == LightingMode.PcLoad) anyPcLoad = true;
                 }
@@ -1438,7 +1461,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
             if (active.Count == 0)
             {
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await Task.Delay(250, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (ct.IsCancellationRequested) break;
                 continue;
             }
 
@@ -1488,12 +1512,11 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
 
             AudioAnalysisFrame? audioFrame = null;
-            if (anyAudio)
+            if (anyAudio && primaryMusicSettings is not null)
             {
                 _audioCapturer.EnsureStarted(audioSrc);
                 _audioCapturer.CopyLatestMonoSamples(audioSamples);
-                var musicCfg = active.First(a => a.Mode is LightingMode.Music or LightingMode.Blend).Tuning.Music;
-                audioFrame = _fftAnalyzer.Analyze(audioSamples, _audioCapturer.SampleRate, musicCfg);
+                audioFrame = _fftAnalyzer.Analyze(audioSamples, _audioCapturer.SampleRate, primaryMusicSettings);
             }
             else if (_audioCapturer.IsRunning)
             {
@@ -1505,18 +1528,23 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             {
                 var utcNow = DateTimeOffset.UtcNow;
                 _activeCues.RemoveAll(c => c.ExpiresAt <= utcNow);
-                activeCue = _activeCues.LastOrDefault();
+                activeCue = _activeCues.Count > 0 ? _activeCues[^1] : null;
             }
 
             groupAverages.Clear();
             RgbColor? primaryRobobloqAvg = null;
             bool anyTransitionCompleted = false;
 
-            foreach (var item in active.OrderBy(a => a.Cfg.Transport == DeviceTransport.RobobloqUsb ? 0 : 1))
+            // Process Robobloq USB strips before ELK-BLEDOM BLE strips in-place (zero LINQ allocations)
+            active.Sort(static (a, b) =>
+                (a.Cfg.Transport == DeviceTransport.RobobloqUsb ? 0 : 1)
+                .CompareTo(b.Cfg.Transport == DeviceTransport.RobobloqUsb ? 0 : 1));
+
+            foreach (var item in active)
             {
                 _transitions.TryGetValue(item.Cfg.Id, out var transition);
 
-                // Smooth fade-to-off transition handling
+                // Smooth fade-to-off transition handling (reuses pre-allocated frame buffers)
                 if (transition is { PowerOffAtEnd: true })
                 {
                     int offLeds = item.Cfg.Transport == DeviceTransport.RobobloqUsb
@@ -1527,8 +1555,6 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                         : Math.Clamp((nowSec - transition.StartTimeSec) / transition.DurationSec, 0.0, 1.0);
                     double easedT = 1.0 - Math.Pow(1.0 - rawT, 3.0);
 
-                    var fadeDisp = new RgbColor[offLeds];
-                    var fadeOutHw = new RgbColor[offLeds];
                     var offPrev = _prevColors.GetOrAdd(item.Cfg.Id, _ => new RgbColor[offLeds]);
                     if (offPrev.Length != offLeds) { offPrev = new RgbColor[offLeds]; _prevColors[item.Cfg.Id] = offPrev; }
 
@@ -1536,22 +1562,21 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     {
                         var startCol = SampleTransitionStart(transition.StartDisplayColors, i, offLeds);
                         var blended = RgbColor.Lerp(startCol, RgbColor.Black, easedT);
-                        fadeDisp[i] = blended;
+                        smoothedDispBuf[i] = blended;
                         offPrev[i] = blended;
-                        fadeOutHw[i] = item.Cfg.Calibration.ColorMatrix.Apply(blended).RemapChannels(item.Cfg.Calibration.ChannelOrder);
+                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(blended).RemapChannels(item.Cfg.Calibration.ChannelOrder);
                     }
 
-                    _previewColors[item.Cfg.Id] = fadeDisp;
+                    UpdatePreviewColorsInPlace(item.Cfg.Id, smoothedDispBuf.AsSpan(0, offLeds));
 
                     if (item.Cfg.Transport == DeviceTransport.RobobloqUsb)
                     {
-                        var physicalOff = new RgbColor[offLeds];
-                        EffectRenderer.ApplyStripGeometry(fadeOutHw, physicalOff, item.Cfg.Calibration);
-                        await item.Tr.SendFrameAsync(physicalOff, item.Cfg.Calibration, ct).ConfigureAwait(false);
+                        EffectRenderer.ApplyStripGeometry(logicalBuf.AsSpan(0, offLeds), physicalBuf.AsSpan(0, offLeds), item.Cfg.Calibration);
+                        await item.Tr.SendFrameAsync(physicalBuf.AsMemory(0, offLeds), item.Cfg.Calibration, ct).ConfigureAwait(false);
                     }
                     else
                     {
-                        await item.Tr.SendSolidAsync(fadeOutHw[0], item.Cfg.Calibration, ct).ConfigureAwait(false);
+                        await item.Tr.SendSolidAsync(logicalBuf[0], item.Cfg.Calibration, ct).ConfigureAwait(false);
                     }
 
                     if (rawT >= 1.0)
@@ -1585,7 +1610,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                 if (activeCue is not null)
                 {
-                    var cueZone = new StudioZone { SelectionKind = activeCue.Zone };
+                    cueZone.SelectionKind = activeCue.Zone;
                     for (int i = 0; i < ledCount; i++)
                     {
                         if (EffectRenderer.ZoneContainsLed(cueZone, i, ledCount, item.Cfg.Calibration))
@@ -1736,13 +1761,11 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 var calForSend = item.Cfg.Calibration;
                 if (gameMode && item.Cfg.Transport == DeviceTransport.ElkBledomBle && Settings.GameMode.ThrottleBleDuringGames)
                 {
-                    // Temporarily cap BLE rate during games so wireless peripherals get zero interference
-                    calForSend = new DeviceCalibration
-                    {
-                        ElkVariant = item.Cfg.Calibration.ElkVariant,
-                        BleMaxHz = Math.Min(item.Cfg.Calibration.BleMaxHz, Settings.GameMode.GameBleMaxHz),
-                        BleDeltaThreshold = Math.Max(item.Cfg.Calibration.BleDeltaThreshold, 4)
-                    };
+                    // Temporarily cap BLE rate during games so wireless peripherals get zero interference (reuses pre-allocated instance)
+                    gameBleCal.ElkVariant = item.Cfg.Calibration.ElkVariant;
+                    gameBleCal.BleMaxHz = Math.Min(item.Cfg.Calibration.BleMaxHz, Settings.GameMode.GameBleMaxHz);
+                    gameBleCal.BleDeltaThreshold = Math.Max(item.Cfg.Calibration.BleDeltaThreshold, 4);
+                    calForSend = gameBleCal;
                 }
 
                 bool sent;
@@ -1792,8 +1815,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
 
             int sleepMs = Math.Max(4, delayMs - (int)frameElapsedMs);
-            try { await Task.Delay(sleepMs, ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { break; }
+            await Task.Delay(sleepMs, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (ct.IsCancellationRequested) break;
         }
     }
 
@@ -1900,7 +1923,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         {
             try
             {
-                seq = JsonSerializer.Deserialize<RgbSequenceRecording>(File.ReadAllText(replay.SequenceFilePath), SettingsStore.JsonOptions);
+                seq = JsonSerializer.Deserialize(File.ReadAllText(replay.SequenceFilePath), LumenSyncJsonContext.Default.RgbSequenceRecording);
                 if (seq is not null) _loadedSequences[replay.SequenceFilePath] = seq;
             }
             catch { return; }

@@ -11,9 +11,13 @@ namespace LumenSync.Hardware.Devices;
 /// Supports DynamicLight init sequence (0x82 inquiry + auto-detect LED count, 0x93 init, 0x87 [100] brightness scale),
 /// overlapped non-blocking HID reply drain, and live write latency telemetry.
 /// </summary>
-public sealed class RobobloqHidTransport : ILightDeviceTransport
+public sealed partial class RobobloqHidTransport : ILightDeviceTransport
 {
     private readonly SemaphoreSlim _ioLock = new(1, 1);
+    private readonly byte[] _packetBuffer = new byte[RobobloqProtocol.MaxFramePacketLength];
+    private readonly byte[] _hidReportBuffer = GC.AllocateArray<byte>(RobobloqProtocol.HidReportSize, pinned: true);
+    private readonly ManualResetEvent _ioEvent = new(false);
+    private IntPtr _overlappedPtr;
     private SafeFileHandle? _handle;
     private byte _packetSeq = 4;
     private RgbColor[]? _lastSentFrame;
@@ -33,11 +37,12 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
 
     public event Action<ILightDeviceTransport, ConnectionStatus>? StatusChanged;
 
-    public RobobloqHidTransport(string id, string name, string devicePath)
+    public unsafe RobobloqHidTransport(string id, string name, string devicePath)
     {
         Id = id;
         Name = name;
         AddressOrPath = devicePath;
+        _overlappedPtr = (IntPtr)NativeMemory.AllocZeroed((nuint)Marshal.SizeOf<NativeOverlapped>());
     }
 
     public static List<DiscoveredLightDevice> EnumerateDevices()
@@ -254,12 +259,7 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
 
         if (_lastSentFrame is not null && _lastSentFrame.Length == count)
         {
-            bool same = true;
-            for (int i = 0; i < count; i++)
-            {
-                if (_lastSentFrame[i] != span[i]) { same = false; break; }
-            }
-            if (same) return true;
+            if (_lastSentFrame.AsSpan().SequenceEqual(span)) return true;
         }
         else
         {
@@ -267,17 +267,17 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
         }
 
         span.CopyTo(_lastSentFrame);
-        return WritePacketUnsafe(RobobloqProtocol.BuildFrame(NextSeq(), span));
+        int packetLen = RobobloqProtocol.WriteFrame(NextSeq(), span, _packetBuffer);
+        return WritePacketUnsafe(_packetBuffer.AsSpan(0, packetLen));
     }
 
     private bool ProbeInquiryReplyUnsafe()
     {
         if (!EnsureOpenUnsafe()) return false;
-        byte[] buf = new byte[RobobloqProtocol.HidReportSize];
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            if (!ReadReportWithTimeoutUnsafe(buf, timeoutMs: 35)) break;
-            if (RobobloqProtocol.TryParseInquiryResponse(buf, out int leds, out double inches))
+            if (!ReadReportWithTimeoutUnsafe(_hidReportBuffer, timeoutMs: 35)) break;
+            if (RobobloqProtocol.TryParseInquiryResponse(_hidReportBuffer, out int leds, out double inches))
             {
                 DetectedLedCount = leds;
                 DetectedMonitorInches = inches;
@@ -288,15 +288,22 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
         return false;
     }
 
-    private bool WritePacketUnsafe(byte[] packet)
+    private bool WritePacketUnsafe(ReadOnlySpan<byte> packet)
     {
         if (!EnsureOpenUnsafe()) return false;
 
         long startTs = Stopwatch.GetTimestamp();
-        var reports = RobobloqProtocol.SplitIntoHidReports(packet);
-        foreach (var report in reports)
+        for (int offset = 0; offset < packet.Length; offset += 64)
         {
-            if (!WriteReportWithTimeoutUnsafe(report, timeoutMs: 250))
+            _hidReportBuffer[0] = 0x00;
+            int copyLen = Math.Min(64, packet.Length - offset);
+            packet.Slice(offset, copyLen).CopyTo(_hidReportBuffer.AsSpan(1));
+            if (copyLen < 64)
+            {
+                _hidReportBuffer.AsSpan(1 + copyLen, 64 - copyLen).Clear();
+            }
+
+            if (!WriteReportWithTimeoutUnsafe(_hidReportBuffer, timeoutMs: 250))
             {
                 Telemetry.WriteErrors++;
                 CloseHandleUnsafe();
@@ -305,73 +312,65 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
             }
         }
 
-        double ms = (Stopwatch.GetTimestamp() - startTs) * 1000.0 / Stopwatch.Frequency;
+        double ms = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
         Telemetry.LastWriteMs = ms;
         Telemetry.WriteCount++;
         Telemetry.AverageWriteMs = Telemetry.WriteCount == 1 ? ms : Telemetry.AverageWriteMs * 0.85 + ms * 0.15;
         return true;
     }
 
-    private bool WriteReportWithTimeoutUnsafe(byte[] report, int timeoutMs)
+    private unsafe bool WriteReportWithTimeoutUnsafe(byte[] report, int timeoutMs)
     {
-        if (_handle is null || _handle.IsInvalid || _handle.IsClosed) return false;
-        using var evt = new ManualResetEvent(false);
-        var pinnedBuf = GCHandle.Alloc(report, GCHandleType.Pinned);
-        IntPtr ovPtr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
-        try
+        if (_handle is null || _handle.IsInvalid || _handle.IsClosed || _overlappedPtr == IntPtr.Zero) return false;
+
+        _ioEvent.Reset();
+        var ov = (NativeOverlapped*)_overlappedPtr;
+        *ov = new NativeOverlapped { EventHandle = _ioEvent.SafeWaitHandle.DangerousGetHandle() };
+
+        fixed (byte* pBuf = report)
         {
-            Marshal.StructureToPtr(new NativeOverlapped { EventHandle = evt.SafeWaitHandle.DangerousGetHandle() }, ovPtr, false);
-            bool ok = WriteFile(_handle, pinnedBuf.AddrOfPinnedObject(), (uint)report.Length, out uint written, ovPtr);
+            bool ok = WriteFile(_handle, (IntPtr)pBuf, (uint)report.Length, out uint written, _overlappedPtr);
             if (!ok)
             {
                 int err = Marshal.GetLastWin32Error();
                 if (err != ERROR_IO_PENDING) return false;
-                if (!evt.WaitOne(timeoutMs))
+                if (!_ioEvent.WaitOne(timeoutMs))
                 {
-                    CancelIoEx(_handle, ovPtr);
-                    // Wait for cancelled I/O to fully complete before unpinning/freeing memory!
-                    GetOverlappedResult(_handle, ovPtr, out _, bWait: true);
+                    CancelIoEx(_handle, _overlappedPtr);
+                    // Wait for cancelled I/O to fully complete before returning!
+                    GetOverlappedResult(_handle, _overlappedPtr, out _, bWait: true);
                     return false;
                 }
-                ok = GetOverlappedResult(_handle, ovPtr, out written, bWait: true);
+                ok = GetOverlappedResult(_handle, _overlappedPtr, out written, bWait: true);
             }
             return ok && written == report.Length;
         }
-        finally
-        {
-            Marshal.FreeHGlobal(ovPtr);
-            if (pinnedBuf.IsAllocated) pinnedBuf.Free();
-        }
     }
 
-    private bool ReadReportWithTimeoutUnsafe(byte[] buffer, int timeoutMs)
+    private unsafe bool ReadReportWithTimeoutUnsafe(byte[] buffer, int timeoutMs)
     {
-        if (_handle is null || _handle.IsInvalid || _handle.IsClosed) return false;
-        using var evt = new ManualResetEvent(false);
-        var pinnedBuf = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-        IntPtr ovPtr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
-        try
+        if (_handle is null || _handle.IsInvalid || _handle.IsClosed || _overlappedPtr == IntPtr.Zero) return false;
+
+        _ioEvent.Reset();
+        var ov = (NativeOverlapped*)_overlappedPtr;
+        *ov = new NativeOverlapped { EventHandle = _ioEvent.SafeWaitHandle.DangerousGetHandle() };
+
+        fixed (byte* pBuf = buffer)
         {
-            Marshal.StructureToPtr(new NativeOverlapped { EventHandle = evt.SafeWaitHandle.DangerousGetHandle() }, ovPtr, false);
-            bool ok = ReadFile(_handle, pinnedBuf.AddrOfPinnedObject(), (uint)buffer.Length, out uint read, ovPtr);
+            bool ok = ReadFile(_handle, (IntPtr)pBuf, (uint)buffer.Length, out uint read, _overlappedPtr);
             if (!ok)
             {
                 int err = Marshal.GetLastWin32Error();
                 if (err != ERROR_IO_PENDING) return false;
-                if (!evt.WaitOne(timeoutMs))
+                if (!_ioEvent.WaitOne(timeoutMs))
                 {
-                    CancelIoEx(_handle, ovPtr);
-                    GetOverlappedResult(_handle, ovPtr, out _, bWait: true);
+                    CancelIoEx(_handle, _overlappedPtr);
+                    GetOverlappedResult(_handle, _overlappedPtr, out _, bWait: true);
                     return false;
                 }
-                ok = GetOverlappedResult(_handle, ovPtr, out read, bWait: true);
+                ok = GetOverlappedResult(_handle, _overlappedPtr, out read, bWait: true);
             }
             return ok && read > 0;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(ovPtr);
-            if (pinnedBuf.IsAllocated) pinnedBuf.Free();
         }
     }
 
@@ -413,12 +412,26 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
         return hash.ToString("x8");
     }
 
+    ~RobobloqHidTransport() => FreeOverlappedBuffer();
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
         await DisconnectAsync().ConfigureAwait(false);
+        FreeOverlappedBuffer();
+        _ioEvent.Dispose();
         _ioLock.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    private unsafe void FreeOverlappedBuffer()
+    {
+        IntPtr ptr = Interlocked.Exchange(ref _overlappedPtr, IntPtr.Zero);
+        if (ptr != IntPtr.Zero)
+        {
+            NativeMemory.Free((void*)ptr);
+        }
     }
 
     #region Win32 HID P/Invoke
@@ -452,15 +465,14 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct HIDP_CAPS
+    private unsafe struct HIDP_CAPS
     {
         public ushort Usage;
         public ushort UsagePage;
         public ushort InputReportByteLength;
         public ushort OutputReportByteLength;
         public ushort FeatureReportByteLength;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
-        public ushort[] Reserved;
+        private fixed ushort Reserved[17];
         public ushort NumberLinkCollectionNodes;
         public ushort NumberInputButtonCaps;
         public ushort NumberInputValueCaps;
@@ -473,19 +485,56 @@ public sealed class RobobloqHidTransport : ILightDeviceTransport
         public ushort NumberFeatureDataIndices;
     }
 
-    [DllImport("hid.dll", SetLastError = true)] private static extern void HidD_GetHidGuid(out Guid hidGuid);
-    [DllImport("hid.dll", SetLastError = true)] private static extern bool HidD_GetAttributes(SafeFileHandle hidDeviceObject, ref HIDD_ATTRIBUTES attributes);
-    [DllImport("hid.dll", SetLastError = true)] private static extern bool HidD_GetPreparsedData(SafeFileHandle hidDeviceObject, out IntPtr preparsedData);
-    [DllImport("hid.dll", SetLastError = true)] private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
-    [DllImport("hid.dll", SetLastError = true)] private static extern int HidP_GetCaps(IntPtr preparsedData, out HIDP_CAPS capabilities);
-    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr SetupDiGetClassDevsW(ref Guid classGuid, string? enumerator, IntPtr hwndParent, uint flags);
-    [DllImport("setupapi.dll", SetLastError = true)] private static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
-    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr deviceInfoSet, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData, IntPtr deviceInterfaceDetailData, uint deviceInterfaceDetailDataSize, out uint requiredSize, IntPtr deviceInfoData);
-    [DllImport("setupapi.dll", SetLastError = true)] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, IntPtr lpOverlapped);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadFile(SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetOverlappedResult(SafeFileHandle hFile, IntPtr lpOverlapped, out uint lpNumberOfBytesTransferred, bool bWait);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);
+    [LibraryImport("hid.dll", SetLastError = true)]
+    private static partial void HidD_GetHidGuid(out Guid hidGuid);
+
+    [LibraryImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool HidD_GetAttributes(SafeFileHandle hidDeviceObject, ref HIDD_ATTRIBUTES attributes);
+
+    [LibraryImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool HidD_GetPreparsedData(SafeFileHandle hidDeviceObject, out IntPtr preparsedData);
+
+    [LibraryImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool HidD_FreePreparsedData(IntPtr preparsedData);
+
+    [LibraryImport("hid.dll", SetLastError = true)]
+    private static partial int HidP_GetCaps(IntPtr preparsedData, out HIDP_CAPS capabilities);
+
+    [LibraryImport("setupapi.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial IntPtr SetupDiGetClassDevsW(ref Guid classGuid, string? enumerator, IntPtr hwndParent, uint flags);
+
+    [LibraryImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
+
+    [LibraryImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetupDiGetDeviceInterfaceDetailW(IntPtr deviceInfoSet, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData, IntPtr deviceInterfaceDetailData, uint deviceInterfaceDetailDataSize, out uint requiredSize, IntPtr deviceInfoData);
+
+    [LibraryImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool WriteFile(SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, IntPtr lpOverlapped);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ReadFile(SafeFileHandle hFile, IntPtr lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetOverlappedResult(SafeFileHandle hFile, IntPtr lpOverlapped, out uint lpNumberOfBytesTransferred, [MarshalAs(UnmanagedType.Bool)] bool bWait);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);
     #endregion
 }

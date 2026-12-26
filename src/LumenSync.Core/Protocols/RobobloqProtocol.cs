@@ -13,6 +13,7 @@ public static class RobobloqProtocol
     public const int MinLeds = 1;
     public const int MaxLeds = 127;
     public const int HidReportSize = 65; // Report ID (0x00) + 64 payload bytes
+    public const int MaxFramePacketLength = 7 + MaxLeds * 5; // 642 bytes
 
     public static byte ComputeChecksum(ReadOnlySpan<byte> bytes)
     {
@@ -75,27 +76,43 @@ public static class RobobloqProtocol
         if (colors.Length < MinLeds || colors.Length > MaxLeds)
             throw new ArgumentOutOfRangeException(nameof(colors), $"Color span length must be between {MinLeds} and {MaxLeds}.");
 
+        byte[] packet = new byte[7 + colors.Length * 5];
+        WriteFrame(id, colors, packet);
+        return packet;
+    }
+
+    /// <summary>
+    /// Zero-allocation encoder for a per-LED addressable frame packet (0x53 0x43 header).
+    /// Returns the number of bytes written to <paramref name="destination"/>.
+    /// </summary>
+    public static int WriteFrame(byte id, ReadOnlySpan<RgbColor> colors, Span<byte> destination)
+    {
+        if (colors.Length < MinLeds || colors.Length > MaxLeds)
+            throw new ArgumentOutOfRangeException(nameof(colors), $"Color span length must be between {MinLeds} and {MaxLeds}.");
+
         int len = 7 + colors.Length * 5;
-        byte[] packet = new byte[len];
-        packet[0] = 0x53; // 'S'
-        packet[1] = 0x43; // 'C'
-        packet[2] = (byte)(len >> 8);
-        packet[3] = (byte)(len & 0xFF);
-        packet[4] = id;
+        if (destination.Length < len)
+            throw new ArgumentException($"Destination span must be at least {len} bytes.", nameof(destination));
+
+        destination[0] = 0x53; // 'S'
+        destination[1] = 0x43; // 'C'
+        destination[2] = (byte)(len >> 8);
+        destination[3] = (byte)(len & 0xFF);
+        destination[4] = id;
 
         int offset = 5;
         for (int i = 0; i < colors.Length; i++)
         {
-            packet[offset++] = i == 0 ? (byte)0x80 : (byte)i;
-            packet[offset++] = (byte)i;
-            packet[offset++] = colors[i].R;
-            packet[offset++] = colors[i].G;
-            packet[offset++] = colors[i].B;
+            destination[offset++] = i == 0 ? (byte)0x80 : (byte)i;
+            destination[offset++] = (byte)i;
+            destination[offset++] = colors[i].R;
+            destination[offset++] = colors[i].G;
+            destination[offset++] = colors[i].B;
         }
 
-        packet[offset++] = (byte)colors.Length;
-        packet[offset] = ComputeChecksum(packet.AsSpan(0, len - 1));
-        return packet;
+        destination[offset++] = (byte)colors.Length;
+        destination[offset] = ComputeChecksum(destination[..(len - 1)]);
+        return len;
     }
 
     /// <summary>Splits a protocol packet into 65-byte Windows HID output reports (report ID 0x00 + 64 bytes).</summary>

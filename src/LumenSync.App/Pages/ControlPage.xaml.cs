@@ -714,8 +714,7 @@ public sealed partial class ControlPage : Page
     {
         var tuning = GetActiveTuning(out var dev, out var grp);
         if (dev is null || tuning is null) return;
-        var json = System.Text.Json.JsonSerializer.Serialize(tuning, Core.Engine.SettingsStore.JsonOptions);
-        var copy = System.Text.Json.JsonSerializer.Deserialize<ModeTuningSet>(json, Core.Engine.SettingsStore.JsonOptions) ?? new ModeTuningSet();
+        var copy = Core.Engine.SettingsStore.CloneTuning(tuning);
         AppController.Current.Settings.Scenes.Add(new ScenePreset
         {
             Name = $"Scene {AppController.Current.Settings.Scenes.Count + 1}",

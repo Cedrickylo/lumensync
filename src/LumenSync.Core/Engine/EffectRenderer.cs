@@ -111,7 +111,10 @@ public static class EffectRenderer
         int n = leds.Length;
         if (n == 0) return;
 
-        var palette = ParsePalette(settings.PaletteHex);
+        Span<RgbColor> paletteBuf = settings.PaletteHex.Count <= 32
+            ? stackalloc RgbColor[Math.Max(1, settings.PaletteHex.Count)]
+            : new RgbColor[settings.PaletteHex.Count];
+        ReadOnlySpan<RgbColor> palette = ParsePalette(settings.PaletteHex, paletteBuf);
         double dir = settings.Reverse ? -1.0 : 1.0;
         double speed = Math.Clamp(settings.Speed, 0.05, 3.0);
         double scale = Math.Clamp(settings.Scale, 0.25, 4.0);
@@ -320,7 +323,10 @@ public static class EffectRenderer
 
     private static void RenderStudioLayer(StudioEffectLayer layer, double timeSeconds, Span<RgbColor> buf)
     {
-        var palette = ParsePalette(layer.ColorsHex);
+        Span<RgbColor> paletteBuf = layer.ColorsHex.Count <= 32
+            ? stackalloc RgbColor[Math.Max(1, layer.ColorsHex.Count)]
+            : new RgbColor[layer.ColorsHex.Count];
+        ReadOnlySpan<RgbColor> palette = ParsePalette(layer.ColorsHex, paletteBuf);
         int n = buf.Length;
         double dir = layer.Reverse ? -1.0 : 1.0;
         double phase = timeSeconds * Math.Clamp(layer.Speed, 0.0, 4.0) * dir;
@@ -390,18 +396,25 @@ public static class EffectRenderer
         return (byte)Math.Clamp(Math.Round(prev + Math.Sign(diff) * maxStep), 0, 255);
     }
 
-    private static RgbColor[] ParsePalette(List<string> hexList)
+    private static ReadOnlySpan<RgbColor> ParsePalette(List<string> hexList, Span<RgbColor> destination)
     {
-        var list = new List<RgbColor>(Math.Max(1, hexList.Count));
-        foreach (var h in hexList)
+        int written = 0;
+        for (int i = 0; i < hexList.Count && written < destination.Length; i++)
         {
-            if (RgbColor.TryParseHex(h, out var c)) list.Add(c);
+            if (RgbColor.TryParseHex(hexList[i], out var c))
+            {
+                destination[written++] = c;
+            }
         }
-        if (list.Count == 0) list.Add(new RgbColor(45, 212, 191));
-        return list.ToArray();
+        if (written == 0)
+        {
+            destination[0] = new RgbColor(45, 212, 191);
+            written = 1;
+        }
+        return destination[..written];
     }
 
-    private static RgbColor SamplePalette(RgbColor[] palette, double u)
+    private static RgbColor SamplePalette(ReadOnlySpan<RgbColor> palette, double u)
     {
         if (palette.Length == 1) return palette[0];
         double scaled = Math.Clamp(u, 0.0, 0.999999) * palette.Length;

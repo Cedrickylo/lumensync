@@ -97,16 +97,23 @@ public sealed class DeviceColorSmoother
 
         double dt = Math.Clamp(dtSeconds, 0.002, 0.15);
 
+        Span<double> r = _r.AsSpan(0, n);
+        Span<double> g = _g.AsSpan(0, n);
+        Span<double> b = _b.AsSpan(0, n);
+        Span<double> vr = _vr.AsSpan(0, n);
+        Span<double> vg = _vg.AsSpan(0, n);
+        Span<double> vb = _vb.AsSpan(0, n);
+
         if (smoothTimeSeconds <= 0.005)
         {
             for (int i = 0; i < n; i++)
             {
-                _r[i] = targets[i].R;
-                _g[i] = targets[i].G;
-                _b[i] = targets[i].B;
-                _vr[i] = 0;
-                _vg[i] = 0;
-                _vb[i] = 0;
+                r[i] = targets[i].R;
+                g[i] = targets[i].G;
+                b[i] = targets[i].B;
+                vr[i] = 0;
+                vg[i] = 0;
+                vb[i] = 0;
                 output[i] = targets[i];
             }
             return true;
@@ -120,30 +127,31 @@ public sealed class DeviceColorSmoother
         bool allSettled = true;
         for (int i = 0; i < n; i++)
         {
-            StepChannel(ref _r[i], ref _vr[i], targets[i].R, omega, dt, exp, maxDelta);
-            StepChannel(ref _g[i], ref _vg[i], targets[i].G, omega, dt, exp, maxDelta);
-            StepChannel(ref _b[i], ref _vb[i], targets[i].B, omega, dt, exp, maxDelta);
+            var tgt = targets[i];
+            StepChannel(ref r[i], ref vr[i], tgt.R, omega, dt, exp, maxDelta);
+            StepChannel(ref g[i], ref vg[i], tgt.G, omega, dt, exp, maxDelta);
+            StepChannel(ref b[i], ref vb[i], tgt.B, omega, dt, exp, maxDelta);
 
-            if (Math.Abs(_r[i] - targets[i].R) > 0.35 || Math.Abs(_vr[i]) > 1.5 ||
-                Math.Abs(_g[i] - targets[i].G) > 0.35 || Math.Abs(_vg[i]) > 1.5 ||
-                Math.Abs(_b[i] - targets[i].B) > 0.35 || Math.Abs(_vb[i]) > 1.5)
+            if (Math.Abs(r[i] - tgt.R) > 0.35 || Math.Abs(vr[i]) > 1.5 ||
+                Math.Abs(g[i] - tgt.G) > 0.35 || Math.Abs(vg[i]) > 1.5 ||
+                Math.Abs(b[i] - tgt.B) > 0.35 || Math.Abs(vb[i]) > 1.5)
             {
                 allSettled = false;
             }
             else
             {
-                _r[i] = targets[i].R;
-                _g[i] = targets[i].G;
-                _b[i] = targets[i].B;
-                _vr[i] = 0;
-                _vg[i] = 0;
-                _vb[i] = 0;
+                r[i] = tgt.R;
+                g[i] = tgt.G;
+                b[i] = tgt.B;
+                vr[i] = 0;
+                vg[i] = 0;
+                vb[i] = 0;
             }
 
             output[i] = new RgbColor(
-                (byte)Math.Clamp(Math.Round(_r[i]), 0, 255),
-                (byte)Math.Clamp(Math.Round(_g[i]), 0, 255),
-                (byte)Math.Clamp(Math.Round(_b[i]), 0, 255));
+                (byte)Math.Clamp(Math.Round(r[i]), 0, 255),
+                (byte)Math.Clamp(Math.Round(g[i]), 0, 255),
+                (byte)Math.Clamp(Math.Round(b[i]), 0, 255));
         }
 
         return allSettled;

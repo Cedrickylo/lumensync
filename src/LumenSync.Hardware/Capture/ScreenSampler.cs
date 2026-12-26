@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using LumenSync.Core.Models;
@@ -34,9 +35,19 @@ public sealed class SampledScreenGrid
 /// </summary>
 public sealed class ScreenSampler : IDisposable
 {
-    private readonly object _captureLock = new();
+    private sealed class GammaLutEntry(double gamma, double[] values)
+    {
+        public double Gamma { get; } = gamma;
+        public double[] Values { get; } = values;
+    }
+
+    private static volatile GammaLutEntry? s_gammaLut;
+
+    private readonly global::System.Threading.Lock _captureLock = new();
     private readonly SampledScreenGrid _grid = new();
     private readonly DxgiScreenDuplicator _dxgi = new();
+    private List<DisplayInfo>? _cachedDisplays;
+    private long _displaysCachedAtTicks;
     private IntPtr _memDc;
     private IntPtr _dibBitmap;
     private IntPtr _oldBitmap;
@@ -154,7 +165,13 @@ public sealed class ScreenSampler : IDisposable
             }
             else
             {
-                var displays = EnumerateDisplays();
+                long nowTicks = Stopwatch.GetTimestamp();
+                if (_cachedDisplays is null || Stopwatch.GetElapsedTime(_displaysCachedAtTicks, nowTicks).TotalSeconds >= 2.0)
+                {
+                    _cachedDisplays = EnumerateDisplays();
+                    _displaysCachedAtTicks = nowTicks;
+                }
+                var displays = _cachedDisplays;
                 var disp = settings.DisplayIndex >= 0 && settings.DisplayIndex < displays.Count
                     ? displays[settings.DisplayIndex]
                     : displays[0];
@@ -219,8 +236,8 @@ public sealed class ScreenSampler : IDisposable
 
         if (!cal.UseManualEdgeCounts)
         {
-            // Proportional 1 / 2 / 3 / 4 sides sampling matching DynamicLight lighting.rs
-            var positions = DeviceCalibration.ComputeStripPositions(n, cal.Sides, 16f / 9f);
+            // Proportional 1 / 2 / 3 / 4 sides sampling matching DynamicLight lighting.rs (cached, zero per-frame alloc)
+            var positions = DeviceCalibration.GetCachedStripPositions(n, cal.Sides, 16f / 9f);
             for (int i = 0; i < n; i++)
             {
                 var (px, py) = positions[i];
@@ -453,12 +470,14 @@ public sealed class ScreenSampler : IDisposable
         _grid.ActiveRight = right;
 
         // Weighted dominant color (favors saturated colors slightly for vivid ambient sync)
+        ReadOnlySpan<RgbColor> pixels = _grid.Pixels;
         double wr = 0, wg = 0, wb = 0, wTotal = 0;
         for (int y = top; y <= bottom; y++)
         {
+            int row = y * SampledScreenGrid.GridW;
             for (int x = left; x <= right; x++)
             {
-                var p = _grid.Pixels[y * SampledScreenGrid.GridW + x];
+                var p = pixels[row + x];
                 int maxC = Math.Max(p.R, Math.Max(p.G, p.B));
                 int minC = Math.Min(p.R, Math.Min(p.G, p.B));
                 double satWeight = 0.35 + (maxC - minC) / 255.0;
@@ -480,9 +499,10 @@ public sealed class ScreenSampler : IDisposable
 
     private bool IsRowDark(int y, int threshold)
     {
-        for (int x = 0; x < SampledScreenGrid.GridW; x++)
+        ReadOnlySpan<RgbColor> row = _grid.Pixels.AsSpan(y * SampledScreenGrid.GridW, SampledScreenGrid.GridW);
+        for (int x = 0; x < row.Length; x++)
         {
-            var p = _grid.Pixels[y * SampledScreenGrid.GridW + x];
+            var p = row[x];
             if (p.R > threshold || p.G > threshold || p.B > threshold) return false;
         }
         return true;
@@ -490,9 +510,10 @@ public sealed class ScreenSampler : IDisposable
 
     private bool IsColDark(int x, int y0, int y1, int threshold)
     {
+        ReadOnlySpan<RgbColor> pixels = _grid.Pixels;
         for (int y = y0; y <= y1; y++)
         {
-            var p = _grid.Pixels[y * SampledScreenGrid.GridW + x];
+            var p = pixels[y * SampledScreenGrid.GridW + x];
             if (p.R > threshold || p.G > threshold || p.B > threshold) return false;
         }
         return true;
@@ -505,13 +526,14 @@ public sealed class ScreenSampler : IDisposable
         y0 = Math.Clamp(y0, 0, SampledScreenGrid.GridH - 1);
         y1 = Math.Clamp(y1, y0, SampledScreenGrid.GridH - 1);
 
+        ReadOnlySpan<RgbColor> pixels = grid.Pixels;
         long r = 0, g = 0, b = 0, cnt = 0;
         for (int y = y0; y <= y1; y++)
         {
             int row = y * SampledScreenGrid.GridW;
             for (int x = x0; x <= x1; x++)
             {
-                var p = grid.Pixels[row + x];
+                var p = pixels[row + x];
                 r += p.R; g += p.G; b += p.B; cnt++;
             }
         }
@@ -520,19 +542,49 @@ public sealed class ScreenSampler : IDisposable
 
     private static RgbColor AdjustSample(RgbColor c, ScreenModeSettings s)
     {
-        var (h, sat, val) = c.ToHsv();
-        sat = Math.Clamp(sat * s.Saturation, 0, 1);
-        var boosted = RgbColor.FromHsv(h, sat, val);
-
+        bool hasSatAdjust = Math.Abs(s.Saturation - 1.0) > 1e-3;
         double gamma = Math.Clamp(s.Gamma, 0.4, 3.0);
-        double r = Math.Pow(boosted.R / 255.0, gamma) * s.BalanceR;
-        double g = Math.Pow(boosted.G / 255.0, gamma) * s.BalanceG;
-        double b = Math.Pow(boosted.B / 255.0, gamma) * s.BalanceB;
+        bool hasGamma = Math.Abs(gamma - 1.0) > 1e-3;
+        bool hasBalance = Math.Abs(s.BalanceR - 1.0) > 1e-3 || Math.Abs(s.BalanceG - 1.0) > 1e-3 || Math.Abs(s.BalanceB - 1.0) > 1e-3;
+
+        if (!hasSatAdjust && !hasGamma && !hasBalance)
+            return c;
+
+        RgbColor boosted = c;
+        if (hasSatAdjust)
+        {
+            var (h, sat, val) = c.ToHsv();
+            sat = Math.Clamp(sat * s.Saturation, 0, 1);
+            boosted = RgbColor.FromHsv(h, sat, val);
+        }
+
+        if (!hasGamma && !hasBalance)
+            return boosted;
+
+        double[] gammaLut = GetGammaLut(gamma);
+        double r = gammaLut[boosted.R] * s.BalanceR;
+        double g = gammaLut[boosted.G] * s.BalanceG;
+        double b = gammaLut[boosted.B] * s.BalanceB;
 
         return new RgbColor(
             (byte)Math.Clamp(Math.Round(r * 255.0), 0, 255),
             (byte)Math.Clamp(Math.Round(g * 255.0), 0, 255),
             (byte)Math.Clamp(Math.Round(b * 255.0), 0, 255));
+    }
+
+    private static double[] GetGammaLut(double gamma)
+    {
+        var entry = s_gammaLut;
+        if (entry is not null && entry.Gamma == gamma)
+            return entry.Values;
+
+        var values = new double[256];
+        for (int i = 0; i < 256; i++)
+        {
+            values[i] = Math.Pow(i / 255.0, gamma);
+        }
+        s_gammaLut = new GammaLutEntry(gamma, values);
+        return values;
     }
 
     private void ReleaseGdiSurfaceUnsafe()

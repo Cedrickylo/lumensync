@@ -10,8 +10,8 @@ namespace LumenSync.Hardware.Audio;
 /// </summary>
 public sealed class WasapiAudioCapturer : IDisposable
 {
-    private readonly float[] _ring = new float[AudioFftAnalyzer.FftSize * 2];
-    private readonly object _ringLock = new();
+    private readonly float[] _ring = new float[AudioFftAnalyzer.FftSize * 2]; // 2048 (power of two)
+    private readonly global::System.Threading.Lock _ringLock = new();
     private int _ringWritePos;
     private int _sampleRate = 48000;
     private AudioInputSource _currentSource = AudioInputSource.SystemLoopback;
@@ -49,11 +49,16 @@ public sealed class WasapiAudioCapturer : IDisposable
     {
         lock (_ringLock)
         {
-            int n = Math.Min(destination.Length, _ring.Length);
-            int start = (_ringWritePos - n + _ring.Length) % _ring.Length;
-            for (int i = 0; i < n; i++)
+            int ringLen = _ring.Length;
+            int n = Math.Min(destination.Length, ringLen);
+            if (n <= 0) return;
+
+            int start = (_ringWritePos - n) & (ringLen - 1);
+            int firstChunk = Math.Min(n, ringLen - start);
+            _ring.AsSpan(start, firstChunk).CopyTo(destination);
+            if (firstChunk < n)
             {
-                destination[i] = _ring[(start + i) % _ring.Length];
+                _ring.AsSpan(0, n - firstChunk).CopyTo(destination[firstChunk..]);
             }
         }
     }
@@ -140,40 +145,60 @@ public sealed class WasapiAudioCapturer : IDisposable
     {
         lock (_ringLock)
         {
+            int mask = _ring.Length - 1;
+            int writePos = _ringWritePos;
+
             if (silent)
             {
                 for (int i = 0; i < frames; i++)
                 {
-                    _ring[_ringWritePos] = 0f;
-                    _ringWritePos = (_ringWritePos + 1) % _ring.Length;
+                    _ring[writePos] = 0f;
+                    writePos = (writePos + 1) & mask;
                 }
+                _ringWritePos = writePos;
                 return;
             }
 
             if (bitsPerSample == 32)
             {
                 float* f = (float*)dataPtr;
-                for (int i = 0; i < frames; i++)
+                if (channels == 2)
                 {
-                    float mono = 0f;
-                    int baseIdx = i * channels;
-                    for (int c = 0; c < channels; c++) mono += f[baseIdx + c];
-                    _ring[_ringWritePos] = mono / channels;
-                    _ringWritePos = (_ringWritePos + 1) % _ring.Length;
+                    for (int i = 0; i < frames; i++)
+                    {
+                        int baseIdx = i << 1;
+                        _ring[writePos] = (f[baseIdx] + f[baseIdx + 1]) * 0.5f;
+                        writePos = (writePos + 1) & mask;
+                    }
+                }
+                else
+                {
+                    float invChannels = 1f / channels;
+                    for (int i = 0; i < frames; i++)
+                    {
+                        float mono = 0f;
+                        int baseIdx = i * channels;
+                        for (int c = 0; c < channels; c++) mono += f[baseIdx + c];
+                        _ring[writePos] = mono * invChannels;
+                        writePos = (writePos + 1) & mask;
+                    }
                 }
             }
             else if (bitsPerSample == 16)
             {
                 short* s = (short*)dataPtr;
+                float scale = 1f / (32768f * channels);
                 for (int i = 0; i < frames; i++)
                 {
                     float mono = 0f;
                     int baseIdx = i * channels;
-                    for (int c = 0; c < channels; c++) mono += s[baseIdx + c] / 32768f;
-                    _ring[_ringWritePos] = mono / channels;
-                    _ringWritePos = (_ringWritePos + 1) % _ring.Length;
+                    for (int c = 0; c < channels; c++) mono += s[baseIdx + c];
+                    _ring[writePos] = mono * scale;
+                    writePos = (writePos + 1) & mask;
                 }
             }
+
+            _ringWritePos = writePos;
         }
     }
 

@@ -18,6 +18,10 @@ public sealed class DxgiScreenDuplicator : IDisposable
     private int _height;
     private int _outputIndex = -1;
     private bool _failedPermanently;
+    private int[] _sampleXBytes = Array.Empty<int>();
+    private int[] _sampleY = Array.Empty<int>();
+    private int _lutWidth;
+    private int _lutHeight;
 
     public bool IsInitialized => _duplication != IntPtr.Zero;
     public bool HasAllocatedResources => _d3dDevice != IntPtr.Zero || _duplication != IntPtr.Zero || _stagingTex != IntPtr.Zero;
@@ -80,17 +84,18 @@ public sealed class DxgiScreenDuplicator : IDisposable
 
                     try
                     {
+                        EnsureSampleLuts(gridW, gridH);
                         byte* basePtr = (byte*)mapped.pData;
                         int pitch = (int)mapped.RowPitch;
+                        int[] sampleXBytes = _sampleXBytes;
+                        int[] sampleY = _sampleY;
                         for (int gy = 0; gy < gridH; gy++)
                         {
-                            int sy = Math.Clamp((int)((gy + 0.5) * _height / gridH), 0, _height - 1);
-                            byte* rowPtr = basePtr + sy * pitch;
+                            byte* rowPtr = basePtr + sampleY[gy] * pitch;
                             int rowOffset = gy * gridW;
                             for (int gx = 0; gx < gridW; gx++)
                             {
-                                int sx = Math.Clamp((int)((gx + 0.5) * _width / gridW), 0, _width - 1);
-                                byte* px = rowPtr + sx * 4;
+                                byte* px = rowPtr + sampleXBytes[gx];
                                 destPixels[rowOffset + gx] = new RgbColor(px[2], px[1], px[0]);
                             }
                         }
@@ -213,6 +218,25 @@ public sealed class DxgiScreenDuplicator : IDisposable
         // ID3D11Device::CreateTexture2D (vtable index 5)
         var createTex = (delegate* unmanaged[Stdcall]<IntPtr, ref D3D11_TEXTURE2D_DESC, IntPtr, out IntPtr, int>)GetVtableMethod(_d3dDevice, 5);
         createTex(_d3dDevice, ref stagingDesc, IntPtr.Zero, out _stagingTex);
+    }
+
+    private void EnsureSampleLuts(int gridW, int gridH)
+    {
+        if (_sampleXBytes.Length == gridW && _sampleY.Length == gridH && _lutWidth == _width && _lutHeight == _height)
+            return;
+
+        _sampleXBytes = new int[gridW];
+        _sampleY = new int[gridH];
+        for (int gx = 0; gx < gridW; gx++)
+        {
+            _sampleXBytes[gx] = Math.Clamp((int)((gx + 0.5) * _width / gridW), 0, _width - 1) * 4;
+        }
+        for (int gy = 0; gy < gridH; gy++)
+        {
+            _sampleY[gy] = Math.Clamp((int)((gy + 0.5) * _height / gridH), 0, _height - 1);
+        }
+        _lutWidth = _width;
+        _lutHeight = _height;
     }
 
     private void ReleaseDuplication()

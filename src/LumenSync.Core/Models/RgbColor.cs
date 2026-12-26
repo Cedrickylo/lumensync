@@ -159,6 +159,15 @@ public readonly record struct RgbColor(byte R, byte G, byte B)
 /// </summary>
 public sealed class ColorCorrectionMatrix
 {
+    private sealed class GammaLutEntry(double gamma, double[] values)
+    {
+        public double Gamma { get; } = gamma;
+        public double[] Values { get; } = values;
+    }
+
+    private static readonly double[] LinearLut = CreateLinearLut();
+    private volatile GammaLutEntry? _gammaLut;
+
     public double M00 { get; set; } = 1.0; public double M01 { get; set; } = 0.0; public double M02 { get; set; } = 0.0;
     public double M10 { get; set; } = 0.0; public double M11 { get; set; } = 1.0; public double M12 { get; set; } = 0.0;
     public double M20 { get; set; } = 0.0; public double M21 { get; set; } = 0.0; public double M22 { get; set; } = 1.0;
@@ -172,16 +181,22 @@ public sealed class ColorCorrectionMatrix
 
     public RgbColor Apply(RgbColor input)
     {
-        double r = input.R / 255.0;
-        double g = input.G / 255.0;
-        double b = input.B / 255.0;
+        double gamma = Gamma;
+        bool hasGamma = Math.Abs(gamma - 1.0) > 1e-3 && gamma > 0.1;
 
-        if (Math.Abs(Gamma - 1.0) > 1e-3 && Gamma > 0.1)
+        // Fast-path identity matrix (most common default configuration)
+        if (!hasGamma &&
+            M00 == 1.0 && M11 == 1.0 && M22 == 1.0 &&
+            M01 == 0.0 && M02 == 0.0 && M10 == 0.0 && M12 == 0.0 && M20 == 0.0 && M21 == 0.0 &&
+            GainR == 1.0 && GainG == 1.0 && GainB == 1.0)
         {
-            r = Math.Pow(r, Gamma);
-            g = Math.Pow(g, Gamma);
-            b = Math.Pow(b, Gamma);
+            return input;
         }
+
+        double[] lut = hasGamma ? GetGammaLut(gamma) : LinearLut;
+        double r = lut[input.R];
+        double g = lut[input.G];
+        double b = lut[input.B];
 
         double or = (M00 * r + M01 * g + M02 * b) * GainR;
         double og = (M10 * r + M11 * g + M12 * b) * GainG;
@@ -191,5 +206,30 @@ public sealed class ColorCorrectionMatrix
             (byte)Math.Clamp(Math.Round(or * 255.0), 0, 255),
             (byte)Math.Clamp(Math.Round(og * 255.0), 0, 255),
             (byte)Math.Clamp(Math.Round(ob * 255.0), 0, 255));
+    }
+
+    private double[] GetGammaLut(double gamma)
+    {
+        var entry = _gammaLut;
+        if (entry is not null && entry.Gamma == gamma)
+            return entry.Values;
+
+        var values = new double[256];
+        for (int i = 0; i < 256; i++)
+        {
+            values[i] = Math.Pow(i / 255.0, gamma);
+        }
+        _gammaLut = new GammaLutEntry(gamma, values);
+        return values;
+    }
+
+    private static double[] CreateLinearLut()
+    {
+        var lut = new double[256];
+        for (int i = 0; i < 256; i++)
+        {
+            lut[i] = i / 255.0;
+        }
+        return lut;
     }
 }

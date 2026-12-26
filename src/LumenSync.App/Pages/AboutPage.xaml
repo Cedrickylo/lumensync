@@ -83,7 +83,7 @@
                     <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
                         <StackPanel Spacing="8">
                             <TextBlock Text="Architecture &amp; Efficiency" Style="{StaticResource SectionTitleStyle}" Margin="0" />
-                            <TextBlock Text="• Native WinUI 3 + .NET 8 (Windows App Runtime 1.8) — zero WebView2 overhead" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Native WinUI 3 + .NET 11 (Windows App Runtime 1.8) — zero WebView2 overhead" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                             <TextBlock Text="• Automatic Windows Efficiency Mode (EcoQoS) &amp; memory trim when idle or disconnected" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                             <TextBlock Text="• GPU-accelerated DXGI Desktop Duplication for Game Mode &amp; WASAPI FFT audio analysis" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                             <TextBlock Text="• Pure user-mode HID &amp; Bluetooth LE communication — no extra drivers required" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />

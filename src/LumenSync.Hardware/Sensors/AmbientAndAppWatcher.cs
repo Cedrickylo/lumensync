@@ -7,7 +7,7 @@ namespace LumenSync.Hardware.Sensors;
 /// <summary>
 /// Provides Windows Ambient Light Sensor (ALS) lux readings and active foreground process name detection.
 /// </summary>
-public sealed class AmbientAndAppWatcher
+public sealed partial class AmbientAndAppWatcher
 {
     private LightSensor? _lightSensor;
     private bool _probed;
@@ -53,9 +53,9 @@ public sealed class AmbientAndAppWatcher
         }
     }
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetForegroundWindow();
 
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 }

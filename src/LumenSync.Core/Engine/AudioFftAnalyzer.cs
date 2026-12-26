@@ -1,4 +1,5 @@
-using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using LumenSync.Core.Models;
 
 namespace LumenSync.Core.Engine;
@@ -13,53 +14,74 @@ public readonly record struct AudioAnalysisFrame(
     double[] SpectrumBands);
 
 /// <summary>
-/// Zero-dependency Radix-2 FFT + adaptive beat detector for Music & Blend modes (both Robobloq and ELK-BLEDOM).
+/// Zero-dependency, zero-allocation Radix-2 FFT + adaptive beat detector for Music &amp; Blend modes
+/// (both Robobloq and ELK-BLEDOM). Uses precomputed Hann window, bit-reversal permutation,
+/// twiddle tables, and cached logarithmic band bin mappings for minimal per-frame CPU overhead.
 /// </summary>
 public sealed class AudioFftAnalyzer
 {
     public const int FftSize = 1024;
     public const int BandCount = 32;
 
-    private readonly Complex[] _buffer = new Complex[FftSize];
-    private readonly double[] _hannWindow = new double[FftSize];
+    private static readonly double[] HannWindow = CreateHannWindow();
+    private static readonly int[] BitReversed = CreateBitReversalTable();
+    private static readonly double[] TwiddleCos = CreateTwiddleTable(isSin: false);
+    private static readonly double[] TwiddleSin = CreateTwiddleTable(isSin: true);
+    private static readonly double[] LogBandEdgesHz = CreateLogBandEdges();
+
+    private readonly double[] _real = new double[FftSize];
+    private readonly double[] _imag = new double[FftSize];
+    private readonly double[] _magnitudes = new double[FftSize / 2];
     private readonly double[] _smoothedBands = new double[BandCount];
+    private readonly double[] _outputBands = new double[BandCount];
     private readonly double[] _energyHistory = new double[43];
+    private readonly int[] _bandBinStart = new int[BandCount];
+    private readonly int[] _bandBinEnd = new int[BandCount];
+    private int _cachedSampleRate;
     private int _historyIdx;
     private double _smoothedLevel;
     private double _beatDecay;
 
-    public AudioFftAnalyzer()
-    {
-        for (int i = 0; i < FftSize; i++)
-        {
-            _hannWindow[i] = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (FftSize - 1)));
-        }
-    }
-
     public AudioAnalysisFrame Analyze(ReadOnlySpan<float> monoSamples, int sampleRate, MusicModeSettings settings)
     {
+        int safeRate = sampleRate > 0 ? sampleRate : 48000;
+        if (_cachedSampleRate != safeRate)
+        {
+            UpdateBandBinTable(safeRate);
+        }
+
         int count = Math.Min(monoSamples.Length, FftSize);
         double sumSq = 0;
+
+        // Apply Hann window and bit-reversal permutation in a single pass
         for (int i = 0; i < FftSize; i++)
         {
             double s = i < count ? monoSamples[i] : 0.0;
             sumSq += s * s;
-            _buffer[i] = new Complex(s * _hannWindow[i], 0);
+            int rev = BitReversed[i];
+            _real[rev] = s * HannWindow[i];
+            _imag[rev] = 0.0;
         }
 
         double rms = Math.Sqrt(sumSq / FftSize) * settings.Gain;
         if (rms < settings.NoiseGate) rms = 0;
 
-        FftInPlace(_buffer);
+        FftInPlace(_real, _imag);
 
-        int half = FftSize / 2;
-        double binHz = (double)sampleRate / FftSize;
+        const int half = FftSize / 2;
+        double binHz = (double)safeRate / FftSize;
+        double invQuarterFftGain = settings.Gain / (FftSize * 0.25);
+        double invBandFftGain = settings.Gain / (FftSize * 0.22);
+
         double bass = 0, mid = 0, high = 0;
         int bassN = 0, midN = 0, highN = 0;
 
+        // Compute each bin magnitude once (AVX2 Vector256<double> accelerated when available)
+        ComputeMagnitudes(_real, _imag, _magnitudes);
+
         for (int b = 1; b < half; b++)
         {
-            double mag = _buffer[b].Magnitude / (FftSize * 0.25) * settings.Gain;
+            double mag = _magnitudes[b] * invQuarterFftGain;
             double freq = b * binHz;
             if (freq < 220) { bass += mag; bassN++; }
             else if (freq < 2200) { mid += mag; midN++; }
@@ -70,25 +92,24 @@ public sealed class AudioFftAnalyzer
         mid = midN > 0 ? Math.Clamp(mid / midN * 2.6, 0, 1) : 0;
         high = highN > 0 ? Math.Clamp(high / highN * 3.0, 0, 1) : 0;
 
-        // Logarithmic 32-band spectrum
+        // Logarithmic 32-band spectrum using cached bin indices (zero Math.Pow per frame)
         double release = Math.Clamp(settings.Release, 0.1, 0.96);
+        double oneMinusRelease = 1.0 - release;
         for (int band = 0; band < BandCount; band++)
         {
-            double fStart = 40.0 * Math.Pow(12000.0 / 40.0, (double)band / BandCount);
-            double fEnd = 40.0 * Math.Pow(12000.0 / 40.0, (double)(band + 1) / BandCount);
-            int iStart = Math.Clamp((int)(fStart / binHz), 1, half - 1);
-            int iEnd = Math.Clamp((int)(fEnd / binHz), iStart + 1, half);
+            int iStart = _bandBinStart[band];
+            int iEnd = _bandBinEnd[band];
 
             double acc = 0;
             for (int k = iStart; k < iEnd; k++)
             {
-                acc += _buffer[k].Magnitude / (FftSize * 0.22) * settings.Gain;
+                acc += _magnitudes[k] * invBandFftGain;
             }
             double val = Math.Clamp(acc / Math.Max(1, iEnd - iStart) * 2.4, 0, 1);
             if (val < settings.NoiseGate) val = 0;
             _smoothedBands[band] = val > _smoothedBands[band]
                 ? val
-                : _smoothedBands[band] * release + val * (1.0 - release);
+                : _smoothedBands[band] * release + val * oneMinusRelease;
         }
 
         // Adaptive beat detection on bass energy
@@ -103,14 +124,14 @@ public sealed class AudioFftAnalyzer
         if (isBeat) _beatDecay = 1.0;
         else _beatDecay *= Math.Clamp(release, 0.5, 0.92);
 
+        double scaledRms = Math.Clamp(rms * 2.5, 0, 1);
         _smoothedLevel = rms > _smoothedLevel
-            ? Math.Clamp(rms * 2.5, 0, 1)
-            : _smoothedLevel * release + Math.Clamp(rms * 2.5, 0, 1) * (1.0 - release);
+            ? scaledRms
+            : _smoothedLevel * release + scaledRms * oneMinusRelease;
 
-        var bandsCopy = new double[BandCount];
-        Array.Copy(_smoothedBands, bandsCopy, BandCount);
+        Array.Copy(_smoothedBands, _outputBands, BandCount);
 
-        return new AudioAnalysisFrame(_smoothedLevel, bass, mid, high, _beatDecay, isBeat, bandsCopy);
+        return new AudioAnalysisFrame(_smoothedLevel, bass, mid, high, _beatDecay, isBeat, _outputBands);
     }
 
     public static void RenderMusic(AudioAnalysisFrame audio, MusicModeSettings settings, double timeSeconds, Span<RgbColor> leds)
@@ -125,14 +146,18 @@ public sealed class AudioFftAnalyzer
         switch (settings.Style)
         {
             case MusicVisualStyle.Spectrum:
+                double invN = 1.0 / Math.Max(1, n - 1);
+                int maxBand = audio.SpectrumBands.Length - 1;
+                double beatWeight = audio.BeatIntensity * settings.BeatResponse * 0.45;
+                double beatFloor = audio.BeatIntensity * 0.15;
                 for (int i = 0; i < n; i++)
                 {
-                    double pos = (double)i / Math.Max(1, n - 1);
-                    int band = Math.Clamp((int)(pos * (audio.SpectrumBands.Length - 1)), 0, audio.SpectrumBands.Length - 1);
+                    double pos = i * invN;
+                    int band = Math.Clamp((int)(pos * maxBand), 0, maxBand);
                     double energy = audio.SpectrumBands[band];
                     var baseCol = RgbColor.Lerp(primary, secondary, pos);
-                    var beatMix = RgbColor.Lerp(baseCol, accent, audio.BeatIntensity * settings.BeatResponse * 0.45);
-                    leds[i] = beatMix.Scale(Math.Clamp(energy + audio.BeatIntensity * 0.15, 0.03, 1.0));
+                    var beatMix = RgbColor.Lerp(baseCol, accent, beatWeight);
+                    leds[i] = beatMix.Scale(Math.Clamp(energy + beatFloor, 0.03, 1.0));
                 }
                 break;
 
@@ -140,65 +165,205 @@ public sealed class AudioFftAnalyzer
                 var bassCol = RgbColor.Lerp(primary, secondary, audio.BassEnergy);
                 bassCol = RgbColor.Lerp(bassCol, accent, audio.BeatIntensity * settings.BeatResponse * 0.65);
                 double intensity = Math.Clamp(audio.BassEnergy * 0.85 + audio.BeatIntensity * 0.35, 0.04, 1.0);
-                var scaled = bassCol.Scale(intensity);
-                leds.Fill(scaled);
+                leds.Fill(bassCol.Scale(intensity));
                 break;
 
             case MusicVisualStyle.Level:
-                int lit = (int)Math.Round(audio.RmsLevel * n);
                 int center = n / 2;
+                double invCenter = 1.0 / Math.Max(1.0, center);
+                double levelBeat = audio.BeatIntensity * 0.35;
                 for (int i = 0; i < n; i++)
                 {
-                    double dist = Math.Abs(i - center) / Math.Max(1.0, center);
+                    double dist = Math.Abs(i - center) * invCenter;
                     bool active = dist <= audio.RmsLevel;
                     var col = RgbColor.Lerp(primary, secondary, dist);
                     leds[i] = active
-                        ? RgbColor.Lerp(col, accent, audio.BeatIntensity * 0.35)
+                        ? RgbColor.Lerp(col, accent, levelBeat)
                         : col.Scale(0.05);
                 }
                 break;
 
             case MusicVisualStyle.Wave:
+                double invLen = 1.0 / Math.Max(1, n);
+                double timeTerm = timeSeconds * (1.8 + audio.BassEnergy * 3.0);
+                double rmsScale = 0.2 + audio.RmsLevel * 0.8;
+                double waveBeat = audio.BeatIntensity * 0.3;
                 for (int i = 0; i < n; i++)
                 {
-                    double t = (double)i / Math.Max(1, n);
-                    double wave = 0.5 + 0.5 * Math.Sin((t * 4.0 - timeSeconds * (1.8 + audio.BassEnergy * 3.0)) * Math.PI);
-                    double amp = Math.Clamp((0.2 + audio.RmsLevel * 0.8) * wave + audio.BeatIntensity * 0.3, 0.04, 1.0);
+                    double t = i * invLen;
+                    double wave = 0.5 + 0.5 * Math.Sin((t * 4.0 - timeTerm) * Math.PI);
+                    double amp = Math.Clamp(rmsScale * wave + waveBeat, 0.04, 1.0);
                     leds[i] = RgbColor.Lerp(primary, secondary, wave).Scale(amp);
                 }
                 break;
         }
     }
 
-    private static void FftInPlace(Complex[] data)
+    private void UpdateBandBinTable(int sampleRate)
     {
-        int n = data.Length;
-        int j = 0;
-        for (int i = 0; i < n - 1; i++)
+        const int half = FftSize / 2;
+        double binHz = (double)sampleRate / FftSize;
+        for (int band = 0; band < BandCount; band++)
         {
-            if (i < j) (data[i], data[j]) = (data[j], data[i]);
-            int k = n >> 1;
-            while (k <= j) { j -= k; k >>= 1; }
-            j += k;
+            int iStart = Math.Clamp((int)(LogBandEdgesHz[band] / binHz), 1, half - 1);
+            int iEnd = Math.Clamp((int)(LogBandEdgesHz[band + 1] / binHz), iStart + 1, half);
+            _bandBinStart[band] = iStart;
+            _bandBinEnd[band] = iEnd;
+        }
+        _cachedSampleRate = sampleRate;
+    }
+
+    private static void ComputeMagnitudes(double[] real, double[] imag, double[] magnitudes)
+    {
+        const int half = FftSize / 2;
+        int b = 0;
+
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref double rRef = ref MemoryMarshal.GetArrayDataReference(real);
+            ref double iRef = ref MemoryMarshal.GetArrayDataReference(imag);
+            ref double mRef = ref MemoryMarshal.GetArrayDataReference(magnitudes);
+            int vecCount = Vector256<double>.Count;
+            for (; b <= half - vecCount; b += vecCount)
+            {
+                var vRe = Vector256.LoadUnsafe(ref rRef, (nuint)b);
+                var vIm = Vector256.LoadUnsafe(ref iRef, (nuint)b);
+                var vMag = Vector256.Sqrt(vRe * vRe + vIm * vIm);
+                vMag.StoreUnsafe(ref mRef, (nuint)b);
+            }
         }
 
-        for (int len = 2; len <= n; len <<= 1)
+        for (; b < half; b++)
         {
-            double ang = -2.0 * Math.PI / len;
-            var wlen = new Complex(Math.Cos(ang), Math.Sin(ang));
-            for (int i = 0; i < n; i += len)
+            double re = real[b];
+            double im = imag[b];
+            magnitudes[b] = Math.Sqrt(re * re + im * im);
+        }
+    }
+
+    private static void FftInPlace(double[] real, double[] imag)
+    {
+        double[] twCos = TwiddleCos;
+        double[] twSin = TwiddleSin;
+        ref double rRef = ref MemoryMarshal.GetArrayDataReference(real);
+        ref double iRef = ref MemoryMarshal.GetArrayDataReference(imag);
+        ref double cosRef = ref MemoryMarshal.GetArrayDataReference(twCos);
+        ref double sinRef = ref MemoryMarshal.GetArrayDataReference(twSin);
+
+        for (int len = 2; len <= FftSize; len <<= 1)
+        {
+            int half = len >> 1;
+            if (Vector256.IsHardwareAccelerated && half >= Vector256<double>.Count)
             {
-                var w = Complex.One;
-                int half = len >> 1;
-                for (int k = 0; k < half; k++)
+                int vecCount = Vector256<double>.Count;
+                for (int i = 0; i < FftSize; i += len)
                 {
-                    var u = data[i + k];
-                    var v = data[i + k + half] * w;
-                    data[i + k] = u + v;
-                    data[i + k + half] = u - v;
-                    w *= wlen;
+                    for (int k = 0; k < half; k += vecCount)
+                    {
+                        nuint twIdx = (nuint)(half + k);
+                        nuint idx1 = (nuint)(i + k);
+                        nuint idx2 = (nuint)(i + k + half);
+
+                        var wRe = Vector256.LoadUnsafe(ref cosRef, twIdx);
+                        var wIm = Vector256.LoadUnsafe(ref sinRef, twIdx);
+
+                        var uRe = Vector256.LoadUnsafe(ref rRef, idx1);
+                        var uIm = Vector256.LoadUnsafe(ref iRef, idx1);
+                        var tRe = Vector256.LoadUnsafe(ref rRef, idx2);
+                        var tIm = Vector256.LoadUnsafe(ref iRef, idx2);
+
+                        var vRe = tRe * wRe - tIm * wIm;
+                        var vIm = tRe * wIm + tIm * wRe;
+
+                        (uRe + vRe).StoreUnsafe(ref rRef, idx1);
+                        (uIm + vIm).StoreUnsafe(ref iRef, idx1);
+                        (uRe - vRe).StoreUnsafe(ref rRef, idx2);
+                        (uIm - vIm).StoreUnsafe(ref iRef, idx2);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < FftSize; i += len)
+                {
+                    for (int k = 0; k < half; k++)
+                    {
+                        int twIdx = half + k;
+                        double wRe = twCos[twIdx];
+                        double wIm = twSin[twIdx];
+
+                        int idx1 = i + k;
+                        int idx2 = idx1 + half;
+
+                        double uRe = real[idx1];
+                        double uIm = imag[idx1];
+                        double tRe = real[idx2];
+                        double tIm = imag[idx2];
+
+                        double vRe = tRe * wRe - tIm * wIm;
+                        double vIm = tRe * wIm + tIm * wRe;
+
+                        real[idx1] = uRe + vRe;
+                        imag[idx1] = uIm + vIm;
+                        real[idx2] = uRe - vRe;
+                        imag[idx2] = uIm - vIm;
+                    }
                 }
             }
         }
+    }
+
+    private static double[] CreateHannWindow()
+    {
+        var window = new double[FftSize];
+        for (int i = 0; i < FftSize; i++)
+        {
+            window[i] = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / (FftSize - 1)));
+        }
+        return window;
+    }
+
+    private static int[] CreateBitReversalTable()
+    {
+        var table = new int[FftSize];
+        int j = 0;
+        for (int i = 0; i < FftSize; i++)
+        {
+            table[i] = j;
+            int k = FftSize >> 1;
+            while (k > 0 && k <= j)
+            {
+                j -= k;
+                k >>= 1;
+            }
+            j += k;
+        }
+        return table;
+    }
+
+    private static double[] CreateTwiddleTable(bool isSin)
+    {
+        var table = new double[FftSize];
+        for (int len = 2; len <= FftSize; len <<= 1)
+        {
+            int half = len >> 1;
+            double baseAng = -2.0 * Math.PI / len;
+            for (int k = 0; k < half; k++)
+            {
+                double ang = baseAng * k;
+                table[half + k] = isSin ? Math.Sin(ang) : Math.Cos(ang);
+            }
+        }
+        return table;
+    }
+
+    private static double[] CreateLogBandEdges()
+    {
+        var edges = new double[BandCount + 1];
+        for (int b = 0; b <= BandCount; b++)
+        {
+            edges[b] = 40.0 * Math.Pow(12000.0 / 40.0, (double)b / BandCount);
+        }
+        return edges;
     }
 }

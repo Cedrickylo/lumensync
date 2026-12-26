@@ -3,7 +3,7 @@ using LumenSync.Core.Icons;
 
 namespace LumenSync.Hardware.System;
 
-public static class ProceduralIconFactory
+public static partial class ProceduralIconFactory
 {
     public static void EnsureIconFiles(string directory) => LumenSyncIconGenerator.EnsureIconFiles(directory);
 
@@ -21,9 +21,10 @@ public static class ProceduralIconFactory
     private const uint LR_LOADFROMFILE = 0x00000010;
     private const uint LR_DEFAULTSIZE = 0x00000040;
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr LoadImageW(IntPtr hInst, string name, uint type, int cx, int cy, uint fuLoad);
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial IntPtr LoadImageW(IntPtr hInst, string name, uint type, int cx, int cy, uint fuLoad);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool DestroyIcon(IntPtr hIcon);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DestroyIcon(IntPtr hIcon);
 }

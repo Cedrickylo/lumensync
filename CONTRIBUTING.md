@@ -12,9 +12,9 @@ Please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md) in all interact
 
 ### Prerequisites
 - **Windows 10 (build 19041+) or Windows 11 (x64)**
-- **.NET 8.0 SDK (x64)**
+- **.NET 11.0 SDK (x64)**
 - **Windows App Runtime 1.8 (x64)** (required at runtime for unpackaged WinUI 3 builds)
-- **Visual Studio 2022 (17.x)** with the *.NET desktop development* / *Windows application development (WinUI 3)* workload, or your preferred editor + `dotnet` CLI
+- **Visual Studio 2026 (18.12+)** with the *.NET desktop development* / *Windows application development (WinUI 3)* workload, or your preferred editor + `dotnet` CLI
 - *(Optional)* **Inno Setup 6.4+ / 6.7+** if testing installer changes
 
 ### First Build & Test
@@ -33,16 +33,16 @@ dotnet test tests\LumenSync.Tests\LumenSync.Tests.csproj
 
 Please respect the separation of concerns across the three source projects:
 
-1. **`src/LumenSync.Core` (`net8.0`)**
+1. **`src/LumenSync.Core` (`net11.0`)**
    - Must stay **100% platform-agnostic** with **zero external NuGet dependencies**.
    - Houses domain models, binary protocol encoders/decoders (`RobobloqProtocol`, `ElkBledomProtocol`), effect rendering, spring smoothing, FFT math, JSON settings persistence, and procedural icon generation.
    - All pure logic belongs here so it can be unit-tested quickly in `tests/LumenSync.Tests`.
 
-2. **`src/LumenSync.Hardware` (`net8.0-windows10.0.22621.0`)**
+2. **`src/LumenSync.Hardware` (`net11.0-windows10.0.22621.0`)**
    - Must remain free of WinUI 3 UI dependencies and external NuGet bloat.
    - Houses native Win32/COM/WinRT hardware transports, DXGI/GDI screen capture, WASAPI audio capture, sensors, EcoQoS/power management, system tray hosting, opt-in integrations, and `LumenSyncEngine`.
 
-3. **`src/LumenSync.App` (`net8.0-windows10.0.22621.0`, `x64`, `UseWinUI=true`)**
+3. **`src/LumenSync.App` (`net11.0-windows10.0.22621.0`, `x64`, `UseWinUI=true`)**
    - Native WinUI 3 presentation layer only.
    - Keep zero WebView2 usage and avoid adding unnecessary Windows App SDK projections.
    - Preserve low background resource usage: unload heavy resources when hidden in the system tray and keep UI preview updates throttled.
@@ -51,7 +51,7 @@ Please respect the separation of concerns across the three source projects:
 
 ## Coding Conventions
 
-- **C# 12** with `<Nullable>enable</Nullable>`, `<ImplicitUsings>enable</ImplicitUsings>`, and `<Deterministic>true</Deterministic>` (configured in `Directory.Build.props`).
+- **C# 15** with `<Nullable>enable</Nullable>`, `<ImplicitUsings>enable</ImplicitUsings>`, and `<Deterministic>true</Deterministic>` (configured in `Directory.Build.props`).
 - Keep `unsafe` blocks tightly scoped to COM vtable calls, GDI DIB buffers, and WASAPI audio buffer pointers in `LumenSync.Hardware`.
 - Avoid per-frame heap allocations inside hot render/DSP loops (`EffectRenderer`, `DeviceColorSmoother`, `AudioFftAnalyzer`, `ScreenSampler`).
 - Preserve **local-first privacy**: never add telemetry, cloud calls, or always-on network listeners. Any optional local integration must bind to loopback (`127.0.0.1`) and stay disabled by default.

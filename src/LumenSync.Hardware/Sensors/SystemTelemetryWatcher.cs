@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -12,7 +13,7 @@ namespace LumenSync.Hardware.Sensors;
 /// - CPU & RAM load percentages (for PC Load reactive lighting mode)
 /// - External JSON lux file watcher (DynamicLight parity: {"lux":120,"timestamp":...} with exponential smoothing)
 /// </summary>
-public sealed class SystemTelemetryWatcher
+public sealed partial class SystemTelemetryWatcher
 {
     private ulong _prevIdle, _prevKernel, _prevUser;
     private bool _hasCpuBaseline;
@@ -106,7 +107,8 @@ public sealed class SystemTelemetryWatcher
             var fi = new FileInfo(path);
             if (fi.Length == 0 || fi.Length > 1024) return null;
 
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            using var stream = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
             if (!root.TryGetProperty("lux", out var luxEl) || !root.TryGetProperty("timestamp", out var tsEl))
                 return null;
@@ -136,19 +138,20 @@ public sealed class SystemTelemetryWatcher
         return _smoothedLux;
     }
 
-    private static bool IsKnownNonGameShell(string? proc)
-    {
-        if (string.IsNullOrWhiteSpace(proc)) return true;
-        return proc.Equals("explorer", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("LumenSync", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("chrome", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("msedge", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("firefox", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("Code", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
-            || proc.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase);
-    }
+    private static readonly FrozenSet<string> KnownNonGameShells = FrozenSet.Create(
+        StringComparer.OrdinalIgnoreCase,
+        "explorer",
+        "LumenSync",
+        "chrome",
+        "msedge",
+        "firefox",
+        "Code",
+        "WindowsTerminal",
+        "ApplicationFrameHost",
+        "ShellExperienceHost");
+
+    private static bool IsKnownNonGameShell(string? proc) =>
+        string.IsNullOrWhiteSpace(proc) || KnownNonGameShells.Contains(proc);
 
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     private const int GWL_STYLE = -16;
@@ -164,12 +167,31 @@ public sealed class SystemTelemetryWatcher
         public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
     }
 
-    [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int pquns);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
-    [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetSystemTimes(out long lpIdleTime, out long lpKernelTime, out long lpUserTime);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+    [LibraryImport("shell32.dll")]
+    private static partial int SHQueryUserNotificationState(out int pquns);
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetWindowLongW(IntPtr hWnd, int nIndex);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetSystemTimes(out long lpIdleTime, out long lpKernelTime, out long lpUserTime);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 }

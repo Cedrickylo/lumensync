@@ -257,4 +257,101 @@ public sealed class ProtocolAndEngineTests
         Assert.True(settled);
         Assert.Equal(target[0], output[0]);
     }
+
+    [Fact]
+    public void SourceGeneratedJsonContext_RoundTripsSettingsCloningAndDiagnostics()
+    {
+        var settings = new AppSettings();
+        SettingsStore.EnsureDefaults(settings);
+
+        string json = System.Text.Json.JsonSerializer.Serialize(settings, LumenSyncJsonContext.Default.AppSettings);
+        var roundTripped = System.Text.Json.JsonSerializer.Deserialize(json, LumenSyncJsonContext.Default.AppSettings);
+        Assert.NotNull(roundTripped);
+        Assert.Equal(settings.Scenes.Count, roundTripped!.Scenes.Count);
+        Assert.Equal(settings.Palettes.Count, roundTripped.Palettes.Count);
+
+        var originalTuning = new ModeTuningSet { Color = new ColorModeSettings { HexColor = "#12AB34", Kelvin = 3400 } };
+        var clonedTuning = SettingsStore.CloneTuning(originalTuning);
+        clonedTuning.Color.HexColor = "#FFFFFF";
+        Assert.Equal("#12AB34", originalTuning.Color.HexColor);
+
+        string diagJson = SettingsStore.BuildPrivacyScrubbedDiagnostics(settings, Array.Empty<LightDeviceSnapshot>(), ecoQosActive: true);
+        Assert.Contains("\"ecoQosActive\": true", diagJson);
+        Assert.Contains("\"runtime\":", diagJson);
+    }
+
+    [Fact]
+    public void ZeroAllocProtocolEncoders_MatchAllocatingEncodersByteForByte()
+    {
+        var colors = Enumerable.Range(0, 65).Select(i => new RgbColor((byte)(i * 3), (byte)(255 - i * 2), (byte)(i + 10))).ToArray();
+        byte[] expected = RobobloqProtocol.BuildFrame(9, colors);
+        Span<byte> actual = stackalloc byte[RobobloqProtocol.MaxFramePacketLength];
+        int written = RobobloqProtocol.WriteFrame(9, colors, actual);
+        Assert.Equal(expected.Length, written);
+        Assert.True(expected.AsSpan().SequenceEqual(actual[..written]));
+
+        byte[] expectedBle = ElkBledomProtocol.BuildColor(new RgbColor(12, 34, 56), ChannelOrder.Brg, ElkProtocolVariant.Standard7E07);
+        Span<byte> actualBle = stackalloc byte[ElkBledomProtocol.FrameLength];
+        ElkBledomProtocol.WriteColor(actualBle, new RgbColor(12, 34, 56), ChannelOrder.Brg, ElkProtocolVariant.Standard7E07);
+        Assert.True(expectedBle.AsSpan().SequenceEqual(actualBle));
+    }
+
+    [Fact]
+    public void ColorMatrix_IdentityAndGammaLut_MatchExpectedValues()
+    {
+        var identity = ColorCorrectionMatrix.Identity();
+        var sample = new RgbColor(123, 45, 200);
+        Assert.Equal(sample, identity.Apply(sample));
+
+        var gammaMatrix = new ColorCorrectionMatrix { Gamma = 2.2 };
+        var result = gammaMatrix.Apply(new RgbColor(128, 255, 0));
+        byte expectedMid = (byte)Math.Round(Math.Pow(128.0 / 255.0, 2.2) * 255.0);
+        Assert.Equal(expectedMid, result.R);
+        Assert.Equal((byte)255, result.G);
+        Assert.Equal((byte)0, result.B);
+    }
+
+    [Fact]
+    public void CachedStripPositions_MatchComputedPositions()
+    {
+        foreach (var sides in Enum.GetValues<StripSidesCoverage>())
+        {
+            var computed = DeviceCalibration.ComputeStripPositions(65, sides, 16f / 9f);
+            var cached = DeviceCalibration.GetCachedStripPositions(65, sides, 16f / 9f);
+            Assert.Equal(computed.Length, cached.Length);
+            for (int i = 0; i < computed.Length; i++)
+            {
+                Assert.Equal(computed[i], cached[i]);
+            }
+        }
+    }
+
+    [Fact]
+    public void SimdAudioFftAnalyzer_SeparatesLowMidAndHighFrequenciesAccurately()
+    {
+        var analyzer = new AudioFftAnalyzer();
+        var settings = new MusicModeSettings { Gain = 2.0, NoiseGate = 0.0, Release = 0.1 };
+        float[] samples = new float[AudioFftAnalyzer.FftSize];
+        const int sr = 48000;
+
+        // 100 Hz bass tone
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = MathF.Sin(2f * MathF.PI * 100f * i / sr);
+        var lowFrame = analyzer.Analyze(samples, sr, settings);
+        Assert.True(lowFrame.BassEnergy > lowFrame.MidEnergy && lowFrame.BassEnergy > lowFrame.HighEnergy);
+
+        // 1 kHz mid tone (fresh analyzer to avoid release decay)
+        var midAnalyzer = new AudioFftAnalyzer();
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = MathF.Sin(2f * MathF.PI * 1000f * i / sr);
+        var midFrame = midAnalyzer.Analyze(samples, sr, settings);
+        Assert.True(midFrame.MidEnergy > midFrame.BassEnergy && midFrame.MidEnergy > midFrame.HighEnergy);
+
+        // 5 kHz high tone
+        var highAnalyzer = new AudioFftAnalyzer();
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = MathF.Sin(2f * MathF.PI * 5000f * i / sr);
+        var highFrame = highAnalyzer.Analyze(samples, sr, settings);
+        Assert.True(highFrame.HighEnergy > highFrame.BassEnergy && highFrame.HighEnergy > highFrame.MidEnergy);
+    }
 }

@@ -7,9 +7,9 @@
 **Lightweight, local-first native Windows 11 lighting studio unifying Robobloq USB monitor backlights and ELK-BLEDOM Bluetooth LE RGB strips.**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D6?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
-[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
+[![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/en-us/download/dotnet/11.0)
 [![WinUI 3](https://img.shields.io/badge/UI-WinUI%203%20(Windows%20App%20SDK%201.8)-0067C0?style=flat-square)](https://learn.microsoft.com/en-us/windows/apps/winui/winui3/)
-[![C#](https://img.shields.io/badge/Language-C%23%2012-239120?style=flat-square&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
+[![C#](https://img.shields.io/badge/Language-C%23%2015-239120?style=flat-square&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
 [![Version](https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -25,7 +25,7 @@
 
 **LumenSync** is a fast, privacy-respecting desktop lighting studio built specifically for Windows 11 (with Windows 10 2004+ support). It brings together **addressable USB HID monitor backlights** (Robobloq SyncLight) and **Bluetooth LE ambient RGB strips** (ELK-BLEDOM / ELK-BLEDOB / MELK / LEDBLE / Triones) inside a single native Fluent Design interface.
 
-Unlike Electron or WebView2-based RGB suites and bloated OEM utilities, LumenSync is written purely in **C# 12 + .NET 8 + WinUI 3** with **zero third-party NuGet dependencies** in its core and hardware layers:
+Unlike Electron or WebView2-based RGB suites and bloated OEM utilities, LumenSync is written purely in **C# 15 + .NET 11 + WinUI 3** with **zero third-party NuGet dependencies** in its core and hardware layers:
 
 - **Native performance, tiny footprint:** Uses direct Direct3D 11 / DXGI Desktop Duplication, native COM WASAPI audio loopback, pure user-mode Win32 HID, and WinRT BLE GATT APIs—no extra kernel drivers and no WebView2 runtime processes.
 - **Engineered for low background usage:** Automatically activates Windows **Efficiency Mode (EcoQoS)** when idle or disconnected, unloads the XAML visual tree and Mica backdrop when minimized to the system tray, trims working-set memory and compacts the LOH, releases GPU/audio handles when unused, and caps capture FPS on battery power.
@@ -45,7 +45,7 @@ LumenSync stands on the shoulders of two standout lighting apps and open communi
 - **Proportional Perimeter Mapping:** Support for 1-side (top), 2-side (left/right), 3-side (arch), and 4-side (full perimeter) strip layouts with automatic proportional edge calculation and manual edge-count overrides.
 - **Advanced Creative & Utility Workflows:** Multi-layer / multi-zone **Studio** compositions, 60-second offline **RGB Sequence Replay**, **Visual Comfort** flash-softening & brightness limits, `external-lux.json` ambient sensor integration, **Cross-Host USB Handoff** (cleanly releasing the HID handle for dual-PC/KVM setups), and a strict **local-first privacy** ethos.
 
-**How LumenSync diverges:** Rather than using Tauri + WebView2 for cross-platform UI, LumenSync re-imagines these capabilities as a **Windows-native WinUI 3 + .NET 8** application with Mica backdrops, native Windows 11 system tray flyouts, direct unsafe COM DXGI/WASAPI pipelines, Windows EcoQoS Efficiency Mode, and unified multi-protocol support.
+**How LumenSync diverges:** Rather than using Tauri + WebView2 for cross-platform UI, LumenSync re-imagines these capabilities as a **Windows-native WinUI 3 + .NET 11** application with Mica backdrops, native Windows 11 system tray flyouts, direct unsafe COM DXGI/WASAPI pipelines, Windows EcoQoS Efficiency Mode, and unified multi-protocol support.
 
 ### 2. [RGB Prism (Free App)](https://apps.microsoft.com/store/search?query=RGB+Prism) *(Microsoft Store)*
 
@@ -66,7 +66,7 @@ LumenSync stands on the shoulders of two standout lighting apps and open communi
 | Unified USB + BLE Sync Groups & Complementary Mood | No | No | Yes |
 | Studio Layers/Zones, RGB Replay, External Lux, USB Handoff | Yes (Origin) | No | Yes |
 | 3×3 Color Matrix & Interactive Pin-Order Wizard | — | Yes (Inspiration) | Yes |
-| UI Stack | Tauri + Rust (WebView2) | Windows Desktop | Native WinUI 3 + .NET 8 (Zero WebView2) |
+| UI Stack | Tauri + Rust (WebView2) | Windows Desktop | Native WinUI 3 + .NET 11 (Zero WebView2) |
 | Windows EcoQoS & Tray XAML/Mica Unloading | — | — | Yes |
 
 ---
@@ -161,7 +161,7 @@ LumenSync uses a clean 3-layer architecture that keeps all lighting math, protoc
 
 ```mermaid
 flowchart TB
-    subgraph App["LumenSync.App (WinUI 3 · net8.0-windows10.0.22621.0 · x64)"]
+    subgraph App["LumenSync.App (WinUI 3 · net11.0-windows10.0.22621.0 · x64)"]
         UI["MainWindow · QuickControlsWindow · 8 Fluent Pages"]
         Ctrl["AppController (Theme, Accent, Lifecycle, Tray Bridge)"]
     end
@@ -175,7 +175,7 @@ flowchart TB
         Sys["NativeWin32TrayHost · PowerEfficiencyManager (EcoQoS) · Sensors · CS2 GSI"]
     end
 
-    subgraph Core["LumenSync.Core (Pure net8.0 · Zero Dependencies)"]
+    subgraph Core["LumenSync.Core (Pure net11.0 · Zero Dependencies)"]
         Proto["RobobloqProtocol & ElkBledomProtocol"]
         DSP["EffectRenderer · DeviceColorSmoother · AudioFftAnalyzer (1024-pt FFT)"]
         Store["SettingsStore · Models · LumenSyncIconGenerator"]
@@ -191,7 +191,7 @@ flowchart TB
 
 ```text
 lumensync/
-├── Directory.Build.props                # Shared C# 12, Nullable, Unsafe, Deterministic & Version 1.0.0 settings
+├── Directory.Build.props                # Shared C# 15, Nullable, Unsafe, Deterministic & Version 1.0.0 settings
 ├── LumenSync.sln                        # Visual Studio 17 solution (4 projects)
 ├── .gitignore
 ├── README.md
@@ -215,13 +215,13 @@ lumensync/
 │       └── wizard-small.png             # Installer wizard header graphic
 ├── src/
 │   ├── LumenSync.Core/                  # Platform-agnostic models, protocols, DSP, effects, persistence
-│   │   ├── LumenSync.Core.csproj        # net8.0 (0 external NuGet packages)
-│   │   ├── Engine/                      # AudioFftAnalyzer, ColorSmoother, EffectRenderer, SettingsStore
+│   │   ├── LumenSync.Core.csproj        # net11.0 (0 external NuGet packages)
+│   │   ├── Engine/                      # AudioFftAnalyzer, ColorSmoother, EffectRenderer, SettingsStore, LumenSyncJsonContext
 │   │   ├── Icons/                       # LumenSyncIconGenerator (procedural multi-size .ico generator)
 │   │   ├── Models/                      # RgbColor, LightingModels, DeviceModels, Scene/Routine/Studio/Sequence
 │   │   └── Protocols/                   # RobobloqProtocol, ElkBledomProtocol
 │   ├── LumenSync.Hardware/              # Native Windows transports, capture, audio, sensors & tray host
-│   │   ├── LumenSync.Hardware.csproj    # net8.0-windows10.0.22621.0 (0 external NuGet packages)
+│   │   ├── LumenSync.Hardware.csproj    # net11.0-windows10.0.22621.0 (0 external NuGet packages)
 │   │   ├── Audio/                       # WasapiAudioCapturer
 │   │   ├── Capture/                     # DxgiScreenDuplicator, ScreenSampler
 │   │   ├── Devices/                     # ILightDeviceTransport, RobobloqHidTransport, ElkBledomBleTransport
@@ -230,7 +230,7 @@ lumensync/
 │   │   ├── Sensors/                     # AmbientAndAppWatcher, SystemTelemetryWatcher
 │   │   └── System/                      # NativeWin32TrayHost, PowerEfficiencyManager, ProceduralIconFactory
 │   └── LumenSync.App/                   # Unpackaged WinUI 3 desktop application
-│       ├── LumenSync.App.csproj         # net8.0-windows10.0.22621.0, WinExe, x64, Windows App SDK 1.8
+│       ├── LumenSync.App.csproj         # net11.0-windows10.0.22621.0, WinExe, x64, Windows App SDK 1.8
 │       ├── app.manifest                 # PerMonitorV2 DPI awareness, asInvoker, Win10/11 compatibility
 │       ├── Assets/
 │       │   ├── lumensync.ico            # Application & installer icon
@@ -242,7 +242,7 @@ lumensync/
 │       └── Windows/                     # QuickControlsWindow (tray flyout)
 └── tests/
     └── LumenSync.Tests/                 # xUnit test suite
-        ├── LumenSync.Tests.csproj       # net8.0 (xUnit 2.9.2)
+        ├── LumenSync.Tests.csproj       # net11.0 (xUnit 2.9.2)
         └── ProtocolAndEngineTests.cs    # Protocol frames, FFT, smoother, geometry, icons, modes tests
 ```
 
@@ -257,7 +257,7 @@ LumenSync builds as a compact, unpackaged framework-dependent WinUI 3 app (`Self
 | Requirement | Minimum / Recommended Version | Download / Notes |
 | :--- | :--- | :--- |
 | **Operating System** | Windows 10 (Build 19041 / 2004) or **Windows 11 (x64)** | Windows 11 22H2+ recommended for Mica `BaseAlt` and EcoQoS |
-| **.NET 8.0 Desktop Runtime (x64)** | `8.0.x` | [Download .NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) |
+| **.NET 11.0 Desktop Runtime (x64)** | `11.0.x` | [Download .NET 11 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) |
 | **Windows App Runtime (x64)** | `1.8.x` | [Download Windows App Runtime 1.8](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads) |
 | **Bluetooth 4.0+ LE Adapter** | Optional | Required only for ELK-BLEDOM / MELK BLE strips |
 
@@ -265,10 +265,10 @@ LumenSync builds as a compact, unpackaged framework-dependent WinUI 3 app (`Self
 
 | Requirement | Version | Required For |
 | :--- | :--- | :--- |
-| **.NET 8.0 SDK (x64)** | `8.0.x` (includes `net8.0-windows10.0.22621.0` targeting pack on Windows) | Building, testing & publishing all projects |
-| **Windows 10/11 SDK** | `10.0.22621.0` (targeting pack auto-restored by .NET 8 SDK) | Compiling `LumenSync.Hardware` and `LumenSync.App` |
+| **.NET 11.0 SDK (x64)** | `11.0.x` (includes `net11.0-windows10.0.22621.0` targeting pack on Windows) | Building, testing & publishing all projects |
+| **Windows 10/11 SDK** | `10.0.22621.0` (targeting pack auto-restored by .NET 11 SDK) | Compiling `LumenSync.Hardware` and `LumenSync.App` |
 | **Git** | Any recent version | Cloning the repository |
-| **Visual Studio 2022** *(optional)* | `17.x` with **.NET desktop development** & **Windows application development (WinUI 3)** workloads | IDE development, XAML hot reload & debugging |
+| **Visual Studio 2026** *(optional)* | `18.12+` with **.NET desktop development** & **Windows application development (WinUI 3)** workloads | IDE development, XAML hot reload & debugging |
 | **PowerShell** | Windows PowerShell `5.1+` | Running `installer\build-installer.ps1` |
 | **Inno Setup** *(optional)* | **6.4+** (**6.7+** recommended for `WizardStyle=modern dark`) | Building the Windows installer (`dist\LumenSync-Setup-1.0.0-x64.exe`) |
 
@@ -276,10 +276,10 @@ LumenSync builds as a compact, unpackaged framework-dependent WinUI 3 app (`Self
 
 | Project | Target Framework | External NuGet Packages |
 | :--- | :--- | :--- |
-| `LumenSync.Core` | `net8.0` | *None (0 external dependencies)* |
-| `LumenSync.Hardware` | `net8.0-windows10.0.22621.0` | *None (0 external dependencies)* |
-| `LumenSync.App` | `net8.0-windows10.0.22621.0` | `Microsoft.WindowsAppSDK.WinUI` (`1.8.260204000`), `Microsoft.WindowsAppSDK.Runtime` (`1.8.260209005`) |
-| `LumenSync.Tests` | `net8.0` | `Microsoft.NET.Test.Sdk` (`17.11.1`), `xunit` (`2.9.2`), `xunit.runner.visualstudio` (`2.8.2`) |
+| `LumenSync.Core` | `net11.0` | *None (0 external dependencies)* |
+| `LumenSync.Hardware` | `net11.0-windows10.0.22621.0` | *None (0 external dependencies)* |
+| `LumenSync.App` | `net11.0-windows10.0.22621.0` | `Microsoft.WindowsAppSDK.WinUI` (`1.8.260204000`), `Microsoft.WindowsAppSDK.Runtime` (`1.8.260209005`) |
+| `LumenSync.Tests` | `net11.0` | `Microsoft.NET.Test.Sdk` (`17.11.1`), `xunit` (`2.9.2`), `xunit.runner.visualstudio` (`2.8.2`) |
 
 > **Why modular Windows App SDK packages?** `LumenSync.App.csproj` intentionally references only `Microsoft.WindowsAppSDK.WinUI` and `Microsoft.WindowsAppSDK.Runtime`, omitting unused AI, ML/OnnxRuntime, Widgets, and WebView2 projections.
 
@@ -318,13 +318,13 @@ cd lumensync
 
 ### Step 2: Verify Your Environment
 
-Confirm the .NET 8 SDK is installed on your Windows x64 machine:
+Confirm the .NET 11 SDK is installed on your Windows x64 machine:
 
 ```powershell
 dotnet --info
 ```
 
-Verify you see an `8.0.x` SDK under `.NET SDKs installed` and an `x64` Windows host.
+Verify you see an `11.0.x` SDK under `.NET SDKs installed` and an `x64` Windows host.
 
 ### Step 3: Restore Dependencies
 
@@ -345,9 +345,9 @@ dotnet build src\LumenSync.App\LumenSync.App.csproj -p:Platform=x64 -c Debug
 dotnet build src\LumenSync.App\LumenSync.App.csproj -p:Platform=x64 -c Release
 ```
 
-#### Option B — Using Visual Studio 2022
+#### Option B — Using Visual Studio 2026
 
-1. Open `LumenSync.sln` in Visual Studio 2022.
+1. Open `LumenSync.sln` in Visual Studio 2026 (v18.12+).
 2. In the toolbar, select **`Debug`** (or **`Release`**) and ensure **`LumenSync.App`** is set as the **Startup Project** (it maps automatically to **`x64`** in the solution).
 3. Press **`Ctrl+Shift+B`** to build or **`F5`** to run with the debugger attached.
 
@@ -366,10 +366,10 @@ dotnet test tests\LumenSync.Tests\LumenSync.Tests.csproj
 dotnet run --project src\LumenSync.App\LumenSync.App.csproj -p:Platform=x64 -c Debug
 
 # Or launch the compiled executable directly
-.\src\LumenSync.App\bin\x64\Debug\net8.0-windows10.0.22621.0\win-x64\LumenSync.exe
+.\src\LumenSync.App\bin\x64\Debug\net11.0-windows10.0.22621.0\win-x64\LumenSync.exe
 
 # Launch silently minimized to the system tray (same flag used by Windows autostart)
-.\src\LumenSync.App\bin\x64\Debug\net8.0-windows10.0.22621.0\win-x64\LumenSync.exe --minimized
+.\src\LumenSync.App\bin\x64\Debug\net11.0-windows10.0.22621.0\win-x64\LumenSync.exe --minimized
 ```
 
 ### Step 7: Publish & Package the Windows Installer *(Optional)*
@@ -389,7 +389,7 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Versio
 
 **Output:** `dist\LumenSync-Setup-1.0.0-x64.exe`
 
-#### B. Standalone Trimmed Self-Contained Folder Publish *(no .NET 8 runtime required on target PC)*
+#### B. Standalone Trimmed Self-Contained Folder Publish *(no .NET 11 runtime required on target PC)*
 
 ```powershell
 dotnet publish src\LumenSync.App\LumenSync.App.csproj `
@@ -461,7 +461,7 @@ If your PC does not have a built-in hardware light sensor, any external script o
 <details>
 <summary><strong>App fails to start or exits immediately after building/installing</strong></summary>
 
-1. Verify both **.NET 8.0 Desktop Runtime (x64)** and **Windows App Runtime 1.8 (x64)** are installed.
+1. Verify both **.NET 11.0 Desktop Runtime (x64)** and **Windows App Runtime 1.8 (x64)** are installed.
 2. Check `%LOCALAPPDATA%\LumenSync\crash.log` for stack traces or missing runtime messages.
 3. Ensure you built with `-p:Platform=x64` (`LumenSync.App` targets `win-x64` exclusively).
 

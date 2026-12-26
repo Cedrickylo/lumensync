@@ -37,7 +37,7 @@ Write-Host "==> 4. Preparing compact staging directory (trimmed WinRT SDK, no PD
 if (Test-Path $stagingRoot) { Remove-Item $stagingRoot -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $appStage | Out-Null
 
-$appOut = Join-Path $repoRoot "src\LumenSync.App\bin\x64\Release\net8.0-windows10.0.22621.0\win-x64"
+$appOut = Join-Path $repoRoot "src\LumenSync.App\bin\x64\Release\net11.0-windows10.0.22621.0\win-x64"
 Get-ChildItem -Path $appOut -Exclude "*.pdb" | Copy-Item -Destination $appStage -Recurse -Force
 
 # Swap in the safely trimmed Microsoft.Windows.SDK.NET.dll (~0.56 MB vs 24.88 MB)

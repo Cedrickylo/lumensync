@@ -204,7 +204,7 @@ public sealed partial class ScenesPage : Page
             var dupBtn = new Button { Content = "Copy" };
             dupBtn.Click += (_, _) =>
             {
-                var copy = JsonSerializer.Deserialize<ScenePreset>(JsonSerializer.Serialize(sc, SettingsStore.JsonOptions), SettingsStore.JsonOptions)!;
+                var copy = SettingsStore.CloneScene(sc);
                 copy.Id = Guid.NewGuid().ToString("N")[..8];
                 copy.Name = $"{sc.Name} Copy";
                 copy.IsBuiltIn = false;
@@ -394,7 +394,7 @@ public sealed partial class ScenesPage : Page
     {
         var dev = AppController.Current.GetSelectedDevice();
         var tuning = dev is not null
-            ? JsonSerializer.Deserialize<ModeTuningSet>(JsonSerializer.Serialize(dev.Tuning, SettingsStore.JsonOptions), SettingsStore.JsonOptions)!
+            ? SettingsStore.CloneTuning(dev.Tuning)
             : new ModeTuningSet();
 
         AppController.Current.Settings.Scenes.Add(new ScenePreset
@@ -442,7 +442,7 @@ public sealed partial class ScenesPage : Page
             Palettes = AppController.Current.Settings.Palettes
         };
         string outPath = Path.Combine(SettingsStore.DataDirectory, $"lumensync-scenes-{DateTime.Now:yyyyMMdd-HHmm}.json");
-        File.WriteAllText(outPath, JsonSerializer.Serialize(bundle, SettingsStore.JsonOptions));
+        File.WriteAllText(outPath, JsonSerializer.Serialize(bundle, LumenSyncJsonContext.Default.ScenePaletteExportBundle));
         ShowStatus($"Exported scenes & palettes to {outPath}", InfoBarSeverity.Success);
     }
 
@@ -456,7 +456,7 @@ public sealed partial class ScenesPage : Page
             return;
         }
 
-        var bundle = JsonSerializer.Deserialize<ScenePaletteExportBundle>(File.ReadAllText(files[0]), SettingsStore.JsonOptions);
+        var bundle = JsonSerializer.Deserialize(File.ReadAllText(files[0]), LumenSyncJsonContext.Default.ScenePaletteExportBundle);
         if (bundle is null) return;
         var preview = SettingsStore.PreviewImport(AppController.Current.Settings, bundle);
 

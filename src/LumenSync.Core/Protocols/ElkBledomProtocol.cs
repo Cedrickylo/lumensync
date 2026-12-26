@@ -99,12 +99,29 @@ public static class ElkBledomProtocol
         };
     }
 
+    public const int FrameLength = 9;
+
     public static byte[] BuildColor(RgbColor color, ChannelOrder order = ChannelOrder.Rgb, ElkProtocolVariant variant = ElkProtocolVariant.Auto)
+    {
+        byte[] frame = new byte[FrameLength];
+        WriteColor(frame, color, order, variant);
+        return frame;
+    }
+
+    public static void WriteColor(Span<byte> destination, RgbColor color, ChannelOrder order = ChannelOrder.Rgb, ElkProtocolVariant variant = ElkProtocolVariant.Auto)
     {
         var mapped = color.RemapChannels(order);
         byte v = variant == ElkProtocolVariant.Standard7E00 ? (byte)0x00 : (byte)0x07;
         byte tail = variant == ElkProtocolVariant.Standard7E00 ? (byte)0x00 : (byte)0x10;
-        return new byte[] { 0x7E, v, 0x05, 0x03, mapped.R, mapped.G, mapped.B, tail, 0xEF };
+        destination[0] = 0x7E;
+        destination[1] = v;
+        destination[2] = 0x05;
+        destination[3] = 0x03;
+        destination[4] = mapped.R;
+        destination[5] = mapped.G;
+        destination[6] = mapped.B;
+        destination[7] = tail;
+        destination[8] = 0xEF;
     }
 
     public static byte[] BuildBrightness(int percent)

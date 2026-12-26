@@ -1,6 +1,5 @@
 using System.Net;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using LumenSync.Hardware.Engine;
 
@@ -32,7 +31,7 @@ public sealed class OptInIntegrationsHost : IDisposable
         {
             if (string.IsNullOrWhiteSpace(cfg.Cs2AuthToken))
             {
-                cfg.Cs2AuthToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+                cfg.Cs2AuthToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
                 _engine.SaveSettings();
             }
             StartCs2Listener(cfg.Cs2TelemetryPort);
@@ -48,7 +47,7 @@ public sealed class OptInIntegrationsHost : IDisposable
         var cfg = _engine.Settings.Integrations;
         if (string.IsNullOrWhiteSpace(cfg.Cs2AuthToken))
         {
-            cfg.Cs2AuthToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+            cfg.Cs2AuthToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
             _engine.SaveSettings();
         }
         return $$"""
@@ -109,8 +108,7 @@ public sealed class OptInIntegrationsHost : IDisposable
     {
         try
         {
-            string body = await ReadBodyAsync(ctx.Request).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(body);
+            using var doc = await JsonDocument.ParseAsync(ctx.Request.InputStream).ConfigureAwait(false);
             var root = doc.RootElement;
 
             if (!root.TryGetProperty("auth", out var auth) ||
@@ -162,12 +160,6 @@ public sealed class OptInIntegrationsHost : IDisposable
         {
             try { ctx.Response.StatusCode = 400; ctx.Response.Close(); } catch { }
         }
-    }
-
-    private static async Task<string> ReadBodyAsync(HttpListenerRequest req)
-    {
-        using var sr = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
-        return await sr.ReadToEndAsync().ConfigureAwait(false);
     }
 
     private static void StopListener(ref HttpListener? listener, ref CancellationTokenSource? cts)

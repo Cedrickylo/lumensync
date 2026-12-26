@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 #### Core Architecture & Native Windows 11 Experience
-- Native **WinUI 3 + .NET 8** unpackaged x64 desktop studio (`Windows App SDK 1.8`, zero WebView2 overhead, zero external NuGet dependencies in `Core` and `Hardware`).
+- Native **WinUI 3 + .NET 11** unpackaged x64 desktop studio (`Windows App SDK 1.8`, C# 15, source-generated `System.Text.Json`, zero WebView2 overhead, zero external NuGet dependencies in `Core` and `Hardware`).
 - **Mica `BaseAlt`** main window (`MainWindow`) with extended title bar, adaptive `NavigationView`, live connected-light sidebar indicators, Windows 11 Settings-style `BreadcrumbBar`, custom accent themes (`System`, `Violet`, `Blue`, `Green`, `Rose`, `Amber`), and density presets.
 - Borderless Mica **Quick Controls** system tray flyout (`400×560`) with `Keep on top` pinning, target device switcher, 5 quick modes, live mini strip preview, brightness slider, and up to 6 Favorite scenes.
 - Pure Win32 system tray host (`NativeWin32TrayHost`) with dark-mode context menu, procedural multi-size & theme-aware `.ico` generation (`LumenSyncIconGenerator`), single-instance window wake, USB hot-plug detection, display/sleep/lock lifecycle hooks, and global scene hotkeys.

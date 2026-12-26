@@ -8,11 +8,58 @@ namespace LumenSync.App.Pages;
 public sealed partial class RoutinesPage : Page
 {
     private bool _suppress = true;
+    private bool _isCompact;
 
     public RoutinesPage()
     {
         InitializeComponent();
-        Loaded += (_, _) => LoadAll();
+        Loaded += (_, _) =>
+        {
+            ApplyResponsiveLayout();
+            LoadAll();
+        };
+    }
+
+    private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 740;
+        if (compact != _isCompact)
+        {
+            _isCompact = compact;
+            ApplyResponsiveLayout();
+            RebuildSchedules();
+            RebuildAppRules();
+        }
+    }
+
+    private void ApplyResponsiveLayout()
+    {
+        if (_isCompact)
+        {
+            QuietCol.Width = new GridLength(0);
+            Grid.SetRow(QuietHoursCard, 1);
+            Grid.SetColumn(QuietHoursCard, 0);
+
+            AlsCol0.Width = new GridLength(1, GridUnitType.Star);
+            AlsCol1.Width = new GridLength(1, GridUnitType.Star);
+            AlsCol2.Width = new GridLength(0);
+            Grid.SetRow(ExternalLuxSlider, 1);
+            Grid.SetColumn(ExternalLuxSlider, 0);
+            Grid.SetColumnSpan(ExternalLuxSlider, 2);
+        }
+        else
+        {
+            QuietCol.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(QuietHoursCard, 0);
+            Grid.SetColumn(QuietHoursCard, 1);
+
+            AlsCol0.Width = GridLength.Auto;
+            AlsCol1.Width = GridLength.Auto;
+            AlsCol2.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(ExternalLuxSlider, 0);
+            Grid.SetColumn(ExternalLuxSlider, 2);
+            Grid.SetColumnSpan(ExternalLuxSlider, 1);
+        }
     }
 
     private void LoadAll()
@@ -52,16 +99,10 @@ public sealed partial class RoutinesPage : Page
             int idx = i;
             var rule = s.Schedules[i];
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
 
-            var chk = new CheckBox { IsChecked = rule.Enabled, MinWidth = 28 };
+            var chk = new CheckBox { IsChecked = rule.Enabled, MinWidth = 28, VerticalAlignment = VerticalAlignment.Center };
             chk.Click += (_, _) => { rule.Enabled = chk.IsChecked == true; AppController.Current.Engine.NotifySettingsMutated(); };
-            Grid.SetColumn(chk, 0);
 
             var timeBox = new TextBox { Text = $"{rule.Hour:D2}:{rule.Minute:D2}", PlaceholderText = "20:00" };
             timeBox.LostFocus += (_, _) =>
@@ -74,7 +115,6 @@ public sealed partial class RoutinesPage : Page
                     AppController.Current.Engine.SaveSettings();
                 }
             };
-            Grid.SetColumn(timeBox, 1);
 
             var sceneCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             sceneCombo.Items.Add(new ComboBoxItem { Content = "(Turn Lights Off)", Tag = "__OFF__" });
@@ -91,14 +131,42 @@ public sealed partial class RoutinesPage : Page
                     AppController.Current.Engine.SaveSettings();
                 }
             };
-            Grid.SetColumn(sceneCombo, 2);
 
             var targetCombo = BuildTargetDeviceCombo(rule.TargetDeviceId, newId => { rule.TargetDeviceId = newId; AppController.Current.Engine.SaveSettings(); });
-            Grid.SetColumn(targetCombo, 3);
 
             var del = new Button { Content = "Remove" };
             del.Click += (_, _) => { s.Schedules.RemoveAt(idx); AppController.Current.Engine.NotifySettingsMutated(); RebuildSchedules(); };
-            Grid.SetColumn(del, 4);
+
+            if (_isCompact)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetRow(chk, 0); Grid.SetColumn(chk, 0);
+                Grid.SetRow(timeBox, 0); Grid.SetColumn(timeBox, 1);
+                Grid.SetRow(sceneCombo, 0); Grid.SetColumn(sceneCombo, 2);
+                Grid.SetRow(del, 0); Grid.SetColumn(del, 3);
+
+                Grid.SetRow(targetCombo, 1); Grid.SetColumn(targetCombo, 1); Grid.SetColumnSpan(targetCombo, 3);
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetColumn(chk, 0);
+                Grid.SetColumn(timeBox, 1);
+                Grid.SetColumn(sceneCombo, 2);
+                Grid.SetColumn(targetCombo, 3);
+                Grid.SetColumn(del, 4);
+            }
 
             grid.Children.Add(chk);
             grid.Children.Add(timeBox);
@@ -119,20 +187,13 @@ public sealed partial class RoutinesPage : Page
             int idx = i;
             var rule = s.AppRules[i];
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
 
-            var chk = new CheckBox { IsChecked = rule.Enabled, MinWidth = 28 };
+            var chk = new CheckBox { IsChecked = rule.Enabled, MinWidth = 28, VerticalAlignment = VerticalAlignment.Center };
             chk.Click += (_, _) => { rule.Enabled = chk.IsChecked == true; AppController.Current.Engine.NotifySettingsMutated(); };
-            Grid.SetColumn(chk, 0);
 
             var procBox = new TextBox { Text = rule.ProcessName, PlaceholderText = "Process name (e.g. vlc)" };
             procBox.LostFocus += (_, _) => { rule.ProcessName = procBox.Text.Trim(); AppController.Current.Engine.SaveSettings(); };
-            Grid.SetColumn(procBox, 1);
 
             var sceneCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             foreach (var sc in s.Scenes) sceneCombo.Items.Add(new ComboBoxItem { Content = sc.Name, Tag = sc.Id });
@@ -141,20 +202,60 @@ public sealed partial class RoutinesPage : Page
             {
                 if ((sceneCombo.SelectedItem as ComboBoxItem)?.Tag is string tag) { rule.SceneId = tag; AppController.Current.Engine.SaveSettings(); }
             };
-            Grid.SetColumn(sceneCombo, 2);
 
             var targetCombo = BuildTargetDeviceCombo(rule.TargetDeviceId, newId => { rule.TargetDeviceId = newId; AppController.Current.Engine.SaveSettings(); });
-            Grid.SetColumn(targetCombo, 3);
 
             var del = new Button { Content = "Remove" };
             del.Click += (_, _) => { s.AppRules.RemoveAt(idx); AppController.Current.Engine.NotifySettingsMutated(); RebuildAppRules(); };
-            Grid.SetColumn(del, 4);
 
-            grid.Children.Add(chk);
-            grid.Children.Add(procBox);
-            grid.Children.Add(sceneCombo);
-            grid.Children.Add(targetCombo);
-            grid.Children.Add(del);
+            if (_isCompact)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetRow(chk, 0); Grid.SetColumn(chk, 0);
+                Grid.SetRow(procBox, 0); Grid.SetColumn(procBox, 1);
+                Grid.SetRow(del, 0); Grid.SetColumn(del, 2);
+
+                var bottomRow = new Grid { ColumnSpacing = 8 };
+                bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(sceneCombo, 0);
+                Grid.SetColumn(targetCombo, 1);
+                bottomRow.Children.Add(sceneCombo);
+                bottomRow.Children.Add(targetCombo);
+
+                Grid.SetRow(bottomRow, 1); Grid.SetColumn(bottomRow, 1); Grid.SetColumnSpan(bottomRow, 2);
+
+                grid.Children.Add(chk);
+                grid.Children.Add(procBox);
+                grid.Children.Add(del);
+                grid.Children.Add(bottomRow);
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetColumn(chk, 0);
+                Grid.SetColumn(procBox, 1);
+                Grid.SetColumn(sceneCombo, 2);
+                Grid.SetColumn(targetCombo, 3);
+                Grid.SetColumn(del, 4);
+
+                grid.Children.Add(chk);
+                grid.Children.Add(procBox);
+                grid.Children.Add(sceneCombo);
+                grid.Children.Add(targetCombo);
+                grid.Children.Add(del);
+            }
+
             card.Child = grid;
             AppRulesPanel.Children.Add(card);
         }

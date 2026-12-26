@@ -25,13 +25,11 @@ public static class SettingsStore
 
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
     public static string SequencesDirectory => Path.Combine(DataDirectory, "sequences");
-    public static string PluginsDirectory => Path.Combine(DataDirectory, "plugins");
 
     public static AppSettings LoadOrCreate()
     {
         Directory.CreateDirectory(DataDirectory);
         Directory.CreateDirectory(SequencesDirectory);
-        Directory.CreateDirectory(PluginsDirectory);
 
         AppSettings settings;
         if (File.Exists(SettingsPath))
@@ -277,8 +275,6 @@ public static class SettingsStore
             sceneCount = settings.Scenes.Count,
             scheduleCount = settings.Schedules.Count,
             appRuleCount = settings.AppRules.Count,
-            localApiEnabled = settings.Integrations.LocalApiEnabled,
-            phoneRemoteEnabled = settings.Integrations.PhoneRemoteEnabled,
             cs2TelemetryEnabled = settings.Integrations.Cs2TelemetryEnabled
         };
         return JsonSerializer.Serialize(payload, JsonOptions);

@@ -9,11 +9,45 @@ public sealed partial class StudioPage : Page
 {
     private StudioComposition _draft = new();
     private readonly Stack<StudioComposition> _undoStack = new();
+    private bool _isCompact;
 
     public StudioPage()
     {
         InitializeComponent();
-        Loaded += (_, _) => LoadFromActiveDevice();
+        Loaded += (_, _) =>
+        {
+            ApplyResponsiveLayout();
+            LoadFromActiveDevice();
+        };
+    }
+
+    private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 760;
+        if (compact != _isCompact)
+        {
+            _isCompact = compact;
+            ApplyResponsiveLayout();
+            RebuildUi();
+        }
+    }
+
+    private void ApplyResponsiveLayout()
+    {
+        if (_isCompact)
+        {
+            HeaderActionCol.Width = new GridLength(0);
+            Grid.SetRow(HeaderActionsPanel, 1);
+            Grid.SetColumn(HeaderActionsPanel, 0);
+            HeaderActionsPanel.HorizontalAlignment = HorizontalAlignment.Left;
+        }
+        else
+        {
+            HeaderActionCol.Width = GridLength.Auto;
+            Grid.SetRow(HeaderActionsPanel, 0);
+            Grid.SetColumn(HeaderActionsPanel, 1);
+            HeaderActionsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        }
     }
 
     private void LoadFromActiveDevice()
@@ -43,17 +77,10 @@ public sealed partial class StudioPage : Page
             int idx = i;
             var layer = _draft.Layers[i];
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
 
-            var enabled = new CheckBox { IsChecked = layer.Enabled, MinWidth = 28 };
+            var enabled = new CheckBox { IsChecked = layer.Enabled, MinWidth = 28, VerticalAlignment = VerticalAlignment.Center };
             enabled.Click += (_, _) => { PushUndo(); layer.Enabled = enabled.IsChecked == true; };
-            Grid.SetColumn(enabled, 0);
 
             var kindCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             foreach (var k in Enum.GetValues<StudioLayerKind>()) kindCombo.Items.Add(k.ToString());
@@ -62,7 +89,6 @@ public sealed partial class StudioPage : Page
             {
                 if (Enum.TryParse<StudioLayerKind>(kindCombo.SelectedItem?.ToString(), out var k)) { PushUndo(); layer.Kind = k; }
             };
-            Grid.SetColumn(kindCombo, 1);
 
             var blendCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             foreach (var b in Enum.GetValues<StudioBlendOp>()) blendCombo.Items.Add(b.ToString());
@@ -71,7 +97,6 @@ public sealed partial class StudioPage : Page
             {
                 if (Enum.TryParse<StudioBlendOp>(blendCombo.SelectedItem?.ToString(), out var b)) { PushUndo(); layer.BlendOp = b; }
             };
-            Grid.SetColumn(blendCombo, 2);
 
             var colorsBox = new TextBox { PlaceholderText = "#0EA5E9, #6366F1", Text = string.Join(", ", layer.ColorsHex) };
             colorsBox.LostFocus += (_, _) =>
@@ -79,23 +104,70 @@ public sealed partial class StudioPage : Page
                 PushUndo();
                 layer.ColorsHex = colorsBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             };
-            Grid.SetColumn(colorsBox, 3);
 
-            var speedSlider = new Slider { Minimum = 0, Maximum = 2.5, StepFrequency = 0.05, Value = layer.Speed };
+            var speedSlider = new Slider { Minimum = 0, Maximum = 2.5, StepFrequency = 0.05, Value = layer.Speed, VerticalAlignment = VerticalAlignment.Center };
             ToolTipService.SetToolTip(speedSlider, "Layer Speed");
             speedSlider.ValueChanged += (_, e) => layer.Speed = e.NewValue;
-            Grid.SetColumn(speedSlider, 4);
 
             var delBtn = new Button { Content = "Remove" };
             delBtn.Click += (_, _) => { PushUndo(); _draft.Layers.RemoveAt(idx); RebuildUi(); };
-            Grid.SetColumn(delBtn, 5);
 
-            grid.Children.Add(enabled);
-            grid.Children.Add(kindCombo);
-            grid.Children.Add(blendCombo);
-            grid.Children.Add(colorsBox);
-            grid.Children.Add(speedSlider);
-            grid.Children.Add(delBtn);
+            if (_isCompact)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetRow(enabled, 0); Grid.SetColumn(enabled, 0);
+                Grid.SetRow(kindCombo, 0); Grid.SetColumn(kindCombo, 1);
+                Grid.SetRow(blendCombo, 0); Grid.SetColumn(blendCombo, 2);
+                Grid.SetRow(delBtn, 0); Grid.SetColumn(delBtn, 3);
+
+                var bottomRow = new Grid { ColumnSpacing = 10 };
+                bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+                Grid.SetColumn(colorsBox, 0);
+                Grid.SetColumn(speedSlider, 1);
+                bottomRow.Children.Add(colorsBox);
+                bottomRow.Children.Add(speedSlider);
+
+                Grid.SetRow(bottomRow, 1);
+                Grid.SetColumn(bottomRow, 0);
+                Grid.SetColumnSpan(bottomRow, 4);
+
+                grid.Children.Add(enabled);
+                grid.Children.Add(kindCombo);
+                grid.Children.Add(blendCombo);
+                grid.Children.Add(delBtn);
+                grid.Children.Add(bottomRow);
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(105) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(115) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetColumn(enabled, 0);
+                Grid.SetColumn(kindCombo, 1);
+                Grid.SetColumn(blendCombo, 2);
+                Grid.SetColumn(colorsBox, 3);
+                Grid.SetColumn(speedSlider, 4);
+                Grid.SetColumn(delBtn, 5);
+
+                grid.Children.Add(enabled);
+                grid.Children.Add(kindCombo);
+                grid.Children.Add(blendCombo);
+                grid.Children.Add(colorsBox);
+                grid.Children.Add(speedSlider);
+                grid.Children.Add(delBtn);
+            }
+
             card.Child = grid;
             LayersPanel.Children.Add(card);
         }
@@ -106,17 +178,10 @@ public sealed partial class StudioPage : Page
             int idx = i;
             var zone = _draft.Zones[i];
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
 
-            var enabled = new CheckBox { IsChecked = zone.Enabled, MinWidth = 28 };
+            var enabled = new CheckBox { IsChecked = zone.Enabled, MinWidth = 28, VerticalAlignment = VerticalAlignment.Center };
             enabled.Click += (_, _) => { PushUndo(); zone.Enabled = enabled.IsChecked == true; };
-            Grid.SetColumn(enabled, 0);
 
             var selCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             foreach (var s in Enum.GetValues<ZoneSelectionKind>()) selCombo.Items.Add(s.ToString());
@@ -125,7 +190,6 @@ public sealed partial class StudioPage : Page
             {
                 if (Enum.TryParse<ZoneSelectionKind>(selCombo.SelectedItem?.ToString(), out var s)) { PushUndo(); zone.SelectionKind = s; }
             };
-            Grid.SetColumn(selCombo, 1);
 
             var rangeBox = new TextBox { PlaceholderText = "0-15", Text = $"{zone.RangeStart}-{zone.RangeEnd}" };
             rangeBox.LostFocus += (_, _) =>
@@ -136,26 +200,67 @@ public sealed partial class StudioPage : Page
                     PushUndo(); zone.RangeStart = a; zone.RangeEnd = b;
                 }
             };
-            Grid.SetColumn(rangeBox, 2);
 
             var hexBox = new TextBox { PlaceholderText = "#3B82F6", Text = zone.SolidHex };
             hexBox.LostFocus += (_, _) => { PushUndo(); zone.SolidHex = hexBox.Text.Trim(); };
-            Grid.SetColumn(hexBox, 3);
 
             var useLayers = new CheckBox { Content = "Use Effect Layers", IsChecked = zone.UseEffectLayers };
             useLayers.Click += (_, _) => { PushUndo(); zone.UseEffectLayers = useLayers.IsChecked == true; };
-            Grid.SetColumn(useLayers, 4);
 
             var delBtn = new Button { Content = "Remove" };
             delBtn.Click += (_, _) => { PushUndo(); _draft.Zones.RemoveAt(idx); RebuildUi(); };
-            Grid.SetColumn(delBtn, 5);
 
-            grid.Children.Add(enabled);
-            grid.Children.Add(selCombo);
-            grid.Children.Add(rangeBox);
-            grid.Children.Add(hexBox);
-            grid.Children.Add(useLayers);
-            grid.Children.Add(delBtn);
+            if (_isCompact)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetRow(enabled, 0); Grid.SetColumn(enabled, 0);
+                Grid.SetRow(selCombo, 0); Grid.SetColumn(selCombo, 1);
+                Grid.SetRow(rangeBox, 0); Grid.SetColumn(rangeBox, 2);
+                Grid.SetRow(hexBox, 0); Grid.SetColumn(hexBox, 3);
+                Grid.SetRow(delBtn, 0); Grid.SetColumn(delBtn, 4);
+
+                Grid.SetRow(useLayers, 1);
+                Grid.SetColumn(useLayers, 0);
+                Grid.SetColumnSpan(useLayers, 5);
+
+                grid.Children.Add(enabled);
+                grid.Children.Add(selCombo);
+                grid.Children.Add(rangeBox);
+                grid.Children.Add(hexBox);
+                grid.Children.Add(delBtn);
+                grid.Children.Add(useLayers);
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetColumn(enabled, 0);
+                Grid.SetColumn(selCombo, 1);
+                Grid.SetColumn(rangeBox, 2);
+                Grid.SetColumn(hexBox, 3);
+                Grid.SetColumn(useLayers, 4);
+                Grid.SetColumn(delBtn, 5);
+
+                grid.Children.Add(enabled);
+                grid.Children.Add(selCombo);
+                grid.Children.Add(rangeBox);
+                grid.Children.Add(hexBox);
+                grid.Children.Add(useLayers);
+                grid.Children.Add(delBtn);
+            }
+
             card.Child = grid;
             ZonesPanel.Children.Add(card);
         }

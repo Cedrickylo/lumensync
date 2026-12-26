@@ -1,0 +1,100 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Builds a compact, trimmed Release staging bundle for LumenSync (WinUI 3 App + CLI)
+    and compiles the standard Windows 11 dark-mode Inno Setup installer.
+#>
+param(
+    [string]$Version = "1.0.0"
+)
+
+$ErrorActionPreference = "Stop"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$stagingRoot = Join-Path $repoRoot "dist\staging"
+$trimTmp = Join-Path $repoRoot "dist\trim-tmp"
+$appStage = Join-Path $stagingRoot "app"
+$appProj = Join-Path $repoRoot "src\LumenSync.App\LumenSync.App.csproj"
+
+Write-Host "==> 1. Stopping any running LumenSync instance..." -ForegroundColor Cyan
+Get-Process -Name LumenSync -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 300
+
+Write-Host "==> 2. Generating trimmed Microsoft.Windows.SDK.NET.dll (WinUI/WinRT rooted)..." -ForegroundColor Cyan
+if (Test-Path $trimTmp) { Remove-Item $trimTmp -Recurse -Force }
+dotnet publish $appProj -p:Platform=x64 -c Release -r win-x64 -p:SelfContained=true -p:PublishTrimmed=true -p:TrimMode=partial -p:DebugType=none -p:DebugSymbols=false -o $trimTmp
+if ($LASTEXITCODE -ne 0) { throw "Trimmed WinRT SDK publish failed." }
+
+$trimmedSdkDll = Join-Path $trimTmp "Microsoft.Windows.SDK.NET.dll"
+if (-not (Test-Path $trimmedSdkDll)) { throw "Trimmed Microsoft.Windows.SDK.NET.dll not found." }
+Write-Host ("    Trimmed Microsoft.Windows.SDK.NET.dll: {0:N2} MB" -f ((Get-Item $trimmedSdkDll).Length / 1MB))
+
+Write-Host "==> 3. Clean-building framework-dependent LumenSync.App (Release, x64)..." -ForegroundColor Cyan
+dotnet clean $appProj -p:Platform=x64 -c Release | Out-Null
+dotnet build $appProj -p:Platform=x64 -c Release -p:SelfContained=false
+if ($LASTEXITCODE -ne 0) { throw "LumenSync.App build failed." }
+
+Write-Host "==> 4. Preparing compact staging directory (trimmed WinRT SDK, no PDBs, no WebView2)..." -ForegroundColor Cyan
+if (Test-Path $stagingRoot) { Remove-Item $stagingRoot -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $appStage | Out-Null
+
+$appOut = Join-Path $repoRoot "src\LumenSync.App\bin\x64\Release\net8.0-windows10.0.22621.0\win-x64"
+Get-ChildItem -Path $appOut -Exclude "*.pdb" | Copy-Item -Destination $appStage -Recurse -Force
+
+# Swap in the safely trimmed Microsoft.Windows.SDK.NET.dll (~0.56 MB vs 24.88 MB)
+Copy-Item $trimmedSdkDll (Join-Path $appStage "Microsoft.Windows.SDK.NET.dll") -Force
+
+# Remove unused WebView2 binaries (LumenSync is pure native WinUI 3 with zero WebView2 usage)
+foreach ($unused in @("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Core.Projection.dll", "WebView2Loader.dll")) {
+    $uPath = Join-Path $appStage $unused
+    if (Test-Path $uPath) { Remove-Item $uPath -Force }
+}
+
+# Strip any nested PDB files
+Get-ChildItem -Path $stagingRoot -Recurse -Filter "*.pdb" | Remove-Item -Force
+
+$stageBytes = (Get-ChildItem -Path $stagingRoot -Recurse -File | Measure-Object -Property Length -Sum).Sum
+Write-Host ("    Compact staged app payload: {0:N2} MB" -f ($stageBytes / 1MB))
+
+Write-Host "==> 5. Smoke-testing staged LumenSync.exe..." -ForegroundColor Cyan
+$crash = Join-Path $env:LOCALAPPDATA "LumenSync\crash.log"
+if (Test-Path $crash) { Remove-Item $crash -Force }
+$proc = Start-Process -FilePath (Join-Path $appStage "LumenSync.exe") -PassThru
+$ready = $false
+for ($i = 1; $i -le 8; $i++) {
+    Start-Sleep -Seconds 1
+    $proc.Refresh()
+    if ($proc.HasExited) { throw "Staged LumenSync.exe exited prematurely with code $($proc.ExitCode)" }
+    if ($proc.MainWindowHandle -ne 0) {
+        Write-Host ("    Smoke test passed in {0}s (Title='{1}', RAM={2:N1} MB)" -f $i, $proc.MainWindowTitle, ($proc.WorkingSet64 / 1MB))
+        $ready = $true
+        break
+    }
+}
+if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+if (Test-Path $crash) { throw "crash.log detected during staged smoke test: $(Get-Content $crash -Raw)" }
+if (-not $ready) { throw "Staged LumenSync.exe window did not become ready." }
+
+Write-Host "==> 7. Locating Inno Setup 6 compiler (ISCC.exe)..." -ForegroundColor Cyan
+$isccCandidates = @(
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+)
+$iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) {
+    throw "Inno Setup 6 (ISCC.exe) was not found. Install Inno Setup 6.4+ and re-run."
+}
+Write-Host "    Using: $iscc"
+
+Write-Host "==> 8. Compiling standard Windows 11 dark-mode installer..." -ForegroundColor Cyan
+$issPath = Join-Path $PSScriptRoot "LumenSync.iss"
+& $iscc "/DAppVersion=$Version" "/DStagingDir=$stagingRoot" $issPath
+if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed." }
+
+# Clean up temporary staging & trim directories
+Remove-Item $trimTmp, $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+
+$setupExe = Join-Path $repoRoot "dist\LumenSync-Setup-$Version-x64.exe"
+$exeInfo = Get-Item $setupExe
+Write-Host ""
+Write-Host ("SUCCESS: {0} ({1:N2} MB)" -f $exeInfo.FullName, ($exeInfo.Length / 1MB)) -ForegroundColor Green

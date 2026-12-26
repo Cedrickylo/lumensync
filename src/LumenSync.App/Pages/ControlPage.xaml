@@ -11,7 +11,9 @@
     </Page.Transitions>
 
     <!-- Adaptive DynamicLight Studio Layout: 2-Column on Wide (>= 780px), Clean Single-Column Scroll on Small Windows -->
-    <ScrollViewer x:Name="OuterCompactScroll" VerticalScrollBarVisibility="Disabled">
+    <ScrollViewer x:Name="OuterCompactScroll"
+                  HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
         <Grid x:Name="ControlLayoutGrid">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -23,8 +25,10 @@
             </Grid.RowDefinitions>
 
             <!-- LEFT / TOP: Main Studio Workspace -->
-            <ScrollViewer x:Name="LeftScroll" Grid.Row="0" Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="24,18,24,20">
-                <StackPanel Spacing="16" MaxWidth="780" HorizontalAlignment="Stretch">
+            <ScrollViewer x:Name="LeftScroll" Grid.Row="0" Grid.Column="0"
+                          HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="16" Margin="24,18,24,20" HorizontalAlignment="Stretch">
 
                     <!-- Active Mode Title + Save Scene (2-col grid so they never overlap!) -->
                     <Grid ColumnSpacing="12" RowSpacing="8">
@@ -170,7 +174,7 @@
                     </StackPanel>
 
                     <!-- Quick Color Swatches + Desktop Eyedropper -->
-                    <StackPanel x:Name="ColorQuickSection" Spacing="10" Visibility="Visible">
+                    <StackPanel x:Name="ColorQuickSection" Spacing="10" Visibility="Collapsed">
                         <Grid>
                             <TextBlock Text="Quick colors" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                             <Button x:Name="EyedropperBtn" HorizontalAlignment="Right" Click="OnPickScreenColorClick"
@@ -201,17 +205,34 @@
             <Border x:Name="InspectorBorder" Grid.Row="0" Grid.Column="1"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,0,0,0"
                     Background="{ThemeResource LayerFillColorDefaultBrush}">
-                <ScrollViewer x:Name="InspectorScroll" VerticalScrollBarVisibility="Auto" Padding="18,18,18,24">
-                    <StackPanel Spacing="14">
+                <ScrollViewer x:Name="InspectorScroll"
+                              HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="14" Margin="18,18,18,24">
                         <Grid>
                             <TextBlock x:Name="InspectorTitle" Text="Color settings" Style="{StaticResource BodyStrongTextBlockStyle}" />
                             <TextBlock x:Name="SavedBadgeText" Text="Saved" Style="{StaticResource MutedCaptionStyle}" HorizontalAlignment="Right" />
                         </Grid>
 
                         <!-- COLOR INSPECTOR -->
-                        <StackPanel x:Name="InspColor" Spacing="12" Visibility="Visible">
+                        <StackPanel x:Name="InspColor" Spacing="12" Visibility="Collapsed">
                             <ColorPicker x:Name="MainColorPicker" ColorSpectrumShape="Ring" IsAlphaEnabled="False"
-                                         IsColorChannelTextInputVisible="False" IsHexInputVisible="True" ColorChanged="OnColorPickerChanged" />
+                                         IsColorChannelTextInputVisible="False" IsHexInputVisible="False" ColorChanged="OnColorPickerChanged" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="ColorHexSwatch" Width="32" Height="32" CornerRadius="6"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                        Background="#FFB86C" VerticalAlignment="Center" />
+                                <TextBox x:Name="ColorHexInputBox" Grid.Column="1"
+                                         PlaceholderText="#RRGGBB"
+                                         MaxLength="9"
+                                         TextChanged="OnColorHexTextChanged"
+                                         KeyDown="OnColorHexKeyDown"
+                                         LostFocus="OnColorHexLostFocus" />
+                            </Grid>
                             <ToggleSwitch x:Name="WhiteTempToggle" Header="White temperature" OnContent="Kelvin" OffContent="RGB" Toggled="OnColorSettingChanged" />
                             <Slider x:Name="KelvinSlider" Header="Kelvin (1800K – 10000K)" Minimum="1800" Maximum="10000" StepFrequency="100" Value="4500" ValueChanged="OnColorSliderChanged" />
                             <Expander Header="Advanced (Bias lighting)">

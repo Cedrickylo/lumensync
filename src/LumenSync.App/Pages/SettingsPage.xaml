@@ -2,145 +2,216 @@
 <Page
     x:Class="LumenSync.App.Pages.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    SizeChanged="OnPageSizeChanged">
     <Page.Transitions>
         <TransitionCollection>
             <NavigationThemeTransition />
         </TransitionCollection>
     </Page.Transitions>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,8,24,24">
-        <StackPanel Spacing="16" MaxWidth="980">
-            <TextBlock Text="Appearance, Efficiency Mode, Game Mode, lifecycle power rules, comfort limits, and diagnostics." Style="{StaticResource MutedCaptionStyle}" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+        <Grid Padding="24,8,24,24">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="980" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="16">
+                <TextBlock Text="Appearance, Efficiency Mode, Game Mode, lifecycle power rules, comfort limits, and diagnostics."
+                           Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
 
-            <InfoBar x:Name="SettingsInfoBar" IsOpen="False" Severity="Informational" />
+                <InfoBar x:Name="SettingsInfoBar" IsOpen="False" Severity="Informational" />
 
-            <!-- Appearance -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Appearance" Style="{StaticResource SectionTitleStyle}" />
-                    <Grid ColumnSpacing="14">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <ComboBox x:Name="ThemeCombo" Header="Application &amp; Tray Theme" HorizontalAlignment="Stretch" SelectionChanged="OnThemeChanged">
-                            <ComboBoxItem Content="Follow Windows System" Tag="System" />
-                            <ComboBoxItem Content="Dark" Tag="Dark" />
-                            <ComboBoxItem Content="Light" Tag="Light" />
-                        </ComboBox>
-                        <ComboBox x:Name="AccentCombo" Grid.Column="1" Header="Accent Preference" HorizontalAlignment="Stretch" SelectionChanged="OnAccentChanged">
-                            <ComboBoxItem Content="Windows System" Tag="System" />
-                            <ComboBoxItem Content="Violet" Tag="Violet" />
-                            <ComboBoxItem Content="Blue" Tag="Blue" />
-                            <ComboBoxItem Content="Green" Tag="Green" />
-                            <ComboBoxItem Content="Rose" Tag="Rose" />
-                            <ComboBoxItem Content="Amber" Tag="Amber" />
-                        </ComboBox>
-                        <ComboBox x:Name="DensityCombo" Grid.Column="2" Header="Density" HorizontalAlignment="Stretch" SelectionChanged="OnDensityChanged">
-                            <ComboBoxItem Content="Comfortable" Tag="Comfortable" />
-                            <ComboBoxItem Content="Compact" Tag="Compact" />
-                        </ComboBox>
-                    </Grid>
-                </StackPanel>
-            </Border>
+                <!-- Appearance -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Appearance" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                        <Grid x:Name="AppearanceGrid" ColumnSpacing="14" RowSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition x:Name="AppearCol2" Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <ComboBox x:Name="ThemeCombo" Grid.Row="0" Grid.Column="0" Header="Application &amp; Tray Theme" HorizontalAlignment="Stretch" SelectionChanged="OnThemeChanged">
+                                <ComboBoxItem Content="Follow Windows System" Tag="System" />
+                                <ComboBoxItem Content="Dark" Tag="Dark" />
+                                <ComboBoxItem Content="Light" Tag="Light" />
+                            </ComboBox>
+                            <ComboBox x:Name="AccentCombo" Grid.Row="0" Grid.Column="1" Header="Accent Preference" HorizontalAlignment="Stretch" SelectionChanged="OnAccentChanged">
+                                <ComboBoxItem Content="Windows System" Tag="System" />
+                                <ComboBoxItem Content="Violet" Tag="Violet" />
+                                <ComboBoxItem Content="Blue" Tag="Blue" />
+                                <ComboBoxItem Content="Green" Tag="Green" />
+                                <ComboBoxItem Content="Rose" Tag="Rose" />
+                                <ComboBoxItem Content="Amber" Tag="Amber" />
+                            </ComboBox>
+                            <ComboBox x:Name="DensityCombo" Grid.Row="0" Grid.Column="2" Header="Density" HorizontalAlignment="Stretch" SelectionChanged="OnDensityChanged">
+                                <ComboBoxItem Content="Comfortable" Tag="Comfortable" />
+                                <ComboBoxItem Content="Compact" Tag="Compact" />
+                            </ComboBox>
+                        </Grid>
+                    </StackPanel>
+                </Border>
 
-            <!-- Game Mode Optimization -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Game Mode (Compatibility &amp; Optimization)" Style="{StaticResource SectionTitleStyle}" />
-                    <TextBlock Text="Uses GPU-accelerated DXGI Desktop Duplication, tightens reaction latency, and throttles Bluetooth/UI chatter so games stay stutter-free." Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                    <Grid ColumnSpacing="14" RowSpacing="10">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <ComboBox x:Name="GamePolicyCombo" Header="Activation policy" HorizontalAlignment="Stretch" SelectionChanged="OnGamePolicyChanged">
-                            <ComboBoxItem Content="Auto-detect fullscreen games + Manual toggle" Tag="AutoFullscreenAndManual" />
-                            <ComboBoxItem Content="Whitelisted games only" Tag="WhitelistOnly" />
-                            <ComboBoxItem Content="Manual toggle only" Tag="ManualOnly" />
-                        </ComboBox>
-                        <ToggleSwitch x:Name="GameDxgiToggle" Grid.Column="1" Header="DXGI GPU Capture" Toggled="OnSettingToggled" />
-                        <ToggleSwitch x:Name="GameDirectReactToggle" Grid.Column="2" Header="Direct-React Curve" Toggled="OnSettingToggled" />
-                    </Grid>
-                    <Expander Header="Advanced Game Mode tuning &amp; game list" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                        <StackPanel Spacing="12">
-                            <Grid ColumnSpacing="16">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <ToggleSwitch x:Name="GameThrottleBleToggle" Header="Throttle BLE during games" Toggled="OnSettingToggled" />
-                                <ToggleSwitch x:Name="GamePauseBleToggle" Grid.Column="1" Header="Pause BLE in games" Toggled="OnSettingToggled" />
-                                <Slider x:Name="GameFpsSlider" Grid.Column="2" Header="Game Sync FPS (15–60)" Minimum="15" Maximum="60" StepFrequency="5" Value="30" ValueChanged="OnGameFpsChanged" />
-                            </Grid>
-                            <TextBox x:Name="GameWhitelistBox" Header="Whitelisted game process names (comma-separated, without .exe)"
-                                     PlaceholderText="cs2, valorant, cyberpunk2077, eldenring" LostFocus="OnGameWhitelistLostFocus" />
-                        </StackPanel>
-                    </Expander>
-                </StackPanel>
-            </Border>
+                <!-- Game Mode Optimization -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Game Mode (Compatibility &amp; Optimization)" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                        <TextBlock Text="Uses GPU-accelerated DXGI Desktop Duplication, tightens reaction latency, and throttles Bluetooth/UI chatter so games stay stutter-free."
+                                   Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                        <Grid x:Name="GameTopGrid" ColumnSpacing="14" RowSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition x:Name="GameCol1" Width="Auto" />
+                                <ColumnDefinition x:Name="GameCol2" Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <ComboBox x:Name="GamePolicyCombo" Grid.Row="0" Grid.Column="0" Header="Activation policy" HorizontalAlignment="Stretch" SelectionChanged="OnGamePolicyChanged">
+                                <ComboBoxItem Content="Auto-detect fullscreen games + Manual toggle" Tag="AutoFullscreenAndManual" />
+                                <ComboBoxItem Content="Whitelisted games only" Tag="WhitelistOnly" />
+                                <ComboBoxItem Content="Manual toggle only" Tag="ManualOnly" />
+                            </ComboBox>
+                            <ToggleSwitch x:Name="GameDxgiToggle" Grid.Row="0" Grid.Column="1" Header="DXGI GPU Capture" Toggled="OnSettingToggled" />
+                            <ToggleSwitch x:Name="GameDirectReactToggle" Grid.Row="0" Grid.Column="2" Header="Direct-React Curve" Toggled="OnSettingToggled" />
+                        </Grid>
+                        <Expander Header="Advanced Game Mode tuning &amp; game list" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <StackPanel Spacing="12">
+                                <Grid x:Name="GameAdvGrid" ColumnSpacing="16" RowSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition x:Name="GameAdvCol2" Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <ToggleSwitch x:Name="GameThrottleBleToggle" Grid.Row="0" Grid.Column="0" Header="Throttle BLE during games" Toggled="OnSettingToggled" />
+                                    <ToggleSwitch x:Name="GamePauseBleToggle" Grid.Row="0" Grid.Column="1" Header="Pause BLE in games" Toggled="OnSettingToggled" />
+                                    <Slider x:Name="GameFpsSlider" Grid.Row="0" Grid.Column="2" Header="Game Sync FPS (15–60)" Minimum="15" Maximum="60" StepFrequency="5" Value="30" ValueChanged="OnGameFpsChanged" />
+                                </Grid>
+                                <TextBox x:Name="GameWhitelistBox" Header="Whitelisted game process names (comma-separated, without .exe)"
+                                         PlaceholderText="cs2, valorant, cyberpunk2077, eldenring" LostFocus="OnGameWhitelistLostFocus" />
+                                <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" Margin="0,2" />
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="120" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleSwitch x:Name="Cs2Toggle" Header="Counter-Strike 2 GSI cues" Toggled="OnCs2Toggled" />
+                                    <NumberBox x:Name="Cs2PortBox" Grid.Column="1" Header="GSI Port" Minimum="1024" Maximum="65535" Value="48723" ValueChanged="OnCs2PortChanged" />
+                                    <Button Grid.Column="2" Content="Export GSI .cfg" VerticalAlignment="Bottom" Click="OnExportCs2ConfigClick" />
+                                    <Button Grid.Column="3" Content="Test Kill Cue" VerticalAlignment="Bottom" Click="OnTestCs2CueClick" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Border>
 
-            <!-- Efficiency Mode & Lifecycle -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="12">
-                    <Grid>
-                        <TextBlock Text="Efficiency Mode &amp; Lifecycle" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
-                        <TextBlock x:Name="EcoStatusBadge" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource MutedCaptionStyle}" />
-                    </Grid>
-                    <Grid ColumnSpacing="20" RowSpacing="10">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                        <ToggleSwitch x:Name="EcoQosToggle" Grid.Row="0" Grid.Column="0" Header="Enable Efficiency Mode (EcoQoS) when idle" Toggled="OnSettingToggled" />
-                        <ToggleSwitch x:Name="MinToTrayToggle" Grid.Row="0" Grid.Column="1" Header="Keep running in system tray on close" Toggled="OnSettingToggled" />
-                        <ToggleSwitch x:Name="StartupToggle" Grid.Row="1" Grid.Column="0" Header="Start with Windows" Toggled="OnStartupToggled" />
-                        <ToggleSwitch x:Name="StartMinToggle" Grid.Row="1" Grid.Column="1" Header="Start minimized to tray" Toggled="OnStartupToggled" />
-                        <ToggleSwitch x:Name="RestoreStateToggle" Grid.Row="2" Grid.Column="0" Header="Restore last state on open" Toggled="OnSettingToggled" />
-                    </Grid>
-
-                    <!-- Multi-column 2x3 grid utilizing full horizontal space! -->
-                    <Expander Header="Advanced power &amp; sleep lifecycle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                        <Grid ColumnSpacing="24" RowSpacing="12">
+                <!-- Efficiency Mode & Lifecycle -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Efficiency Mode &amp; Lifecycle" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="EcoStatusBadge" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                        </Grid>
+                        <Grid ColumnSpacing="20" RowSpacing="10">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                            <ToggleSwitch x:Name="TrimMemToggle" Grid.Row="0" Grid.Column="0" Header="Trim memory when hidden in system tray" Toggled="OnSettingToggled" />
-                            <ToggleSwitch x:Name="BatteryCapToggle" Grid.Row="0" Grid.Column="1" Header="Cap dynamic capture FPS on battery power" Toggled="OnSettingToggled" />
-                            <ToggleSwitch x:Name="SleepOffToggle" Grid.Row="1" Grid.Column="0" Header="Turn lights off on system sleep" Toggled="OnSettingToggled" />
-                            <ToggleSwitch x:Name="DisplaySleepOffToggle" Grid.Row="1" Grid.Column="1" Header="Turn lights off on display sleep" Toggled="OnSettingToggled" />
-                            <ToggleSwitch x:Name="LockOffToggle" Grid.Row="2" Grid.Column="0" Header="Turn lights off on computer lock" Toggled="OnSettingToggled" />
-                            <ToggleSwitch x:Name="QuitOffToggle" Grid.Row="2" Grid.Column="1" Header="Turn lights off when quitting LumenSync" Toggled="OnSettingToggled" />
+                            <ToggleSwitch x:Name="EcoQosToggle" Grid.Row="0" Grid.Column="0" Header="Enable Efficiency Mode (EcoQoS) when idle" Toggled="OnSettingToggled" />
+                            <ToggleSwitch x:Name="MinToTrayToggle" Grid.Row="0" Grid.Column="1" Header="Keep running in system tray on close" Toggled="OnSettingToggled" />
+                            <ToggleSwitch x:Name="StartupToggle" Grid.Row="1" Grid.Column="0" Header="Start with Windows" Toggled="OnStartupToggled" />
+                            <ToggleSwitch x:Name="StartMinToggle" Grid.Row="1" Grid.Column="1" Header="Start minimized to tray" Toggled="OnStartupToggled" />
+                            <ToggleSwitch x:Name="RestoreStateToggle" Grid.Row="2" Grid.Column="0" Header="Restore last state on open" Toggled="OnSettingToggled" />
                         </Grid>
-                    </Expander>
-                </StackPanel>
-            </Border>
 
-            <!-- Visual Comfort Limits & Transitions -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Brightness, Transitions &amp; Comfort Limits" Style="{StaticResource SectionTitleStyle}" />
-                    <Grid ColumnSpacing="14">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <ToggleSwitch x:Name="SmoothTransitionsToggle" Header="Smooth color &amp; power transitions" Toggled="OnSettingToggled" />
-                        <Slider x:Name="TransitionMsSlider" Grid.Column="1" Header="Transition duration (ms)" Minimum="120" Maximum="1200" StepFrequency="40" Value="420" ValueChanged="OnComfortSliderChanged" />
-                    </Grid>
-                    <Grid ColumnSpacing="14">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <Slider x:Name="MaxBrightCapSlider" Header="Maximum brightness ceiling (%)" Minimum="10" Maximum="100" Value="100" ValueChanged="OnComfortSliderChanged" />
-                        <Slider x:Name="MinGlowSlider" Grid.Column="1" Header="Minimum ambient glow (%)" Minimum="0" Maximum="20" Value="0" ValueChanged="OnComfortSliderChanged" />
-                    </Grid>
-                    <Grid ColumnSpacing="14">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <ToggleSwitch x:Name="FlashSoftenToggle" Header="Soften sudden flashes" Toggled="OnSettingToggled" />
-                        <Slider x:Name="MaxChangeSlider" Grid.Column="1" Header="Transition speed limit (RGB/sec)" Minimum="60" Maximum="600" StepFrequency="20" Value="320" ValueChanged="OnComfortSliderChanged" />
-                    </Grid>
-                </StackPanel>
-            </Border>
-
-            <!-- Local Automation, History & Diagnostics -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Diagnostics, History &amp; Automation" Style="{StaticResource SectionTitleStyle}" />
-                    <ToggleSwitch x:Name="HistoryToggle" Header="Keep optional 7-day local state history (up to 200 entries)" Toggled="OnSettingToggled" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="Open Local Automation &amp; Integrations" Click="OnOpenIntegrationsClick" />
-                        <Button Content="Export Troubleshooting Report" Click="OnExportDiagnosticsClick" />
-                        <Button Content="Clear History" Click="OnClearHistoryClick" />
-                        <Button Content="Open Data Folder" Click="OnOpenDataFolderClick" />
-                        <Button Content="Quit LumenSync" Click="OnQuitClick" />
+                        <Expander Header="Advanced power &amp; sleep lifecycle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <Grid ColumnSpacing="24" RowSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <ToggleSwitch x:Name="TrimMemToggle" Grid.Row="0" Grid.Column="0" Header="Trim memory when hidden in system tray" Toggled="OnSettingToggled" />
+                                <ToggleSwitch x:Name="BatteryCapToggle" Grid.Row="0" Grid.Column="1" Header="Cap dynamic capture FPS on battery power" Toggled="OnSettingToggled" />
+                                <ToggleSwitch x:Name="SleepOffToggle" Grid.Row="1" Grid.Column="0" Header="Turn lights off on system sleep" Toggled="OnSettingToggled" />
+                                <ToggleSwitch x:Name="DisplaySleepOffToggle" Grid.Row="1" Grid.Column="1" Header="Turn lights off on display sleep" Toggled="OnSettingToggled" />
+                                <ToggleSwitch x:Name="LockOffToggle" Grid.Row="2" Grid.Column="0" Header="Turn lights off on computer lock" Toggled="OnSettingToggled" />
+                                <ToggleSwitch x:Name="QuitOffToggle" Grid.Row="2" Grid.Column="1" Header="Turn lights off when quitting LumenSync" Toggled="OnSettingToggled" />
+                            </Grid>
+                        </Expander>
                     </StackPanel>
-                </StackPanel>
-            </Border>
-        </StackPanel>
+                </Border>
+
+                <!-- Visual Comfort Limits & Transitions -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Brightness, Transitions &amp; Comfort Limits" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                        <Grid x:Name="ComfortRow1" ColumnSpacing="14" RowSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="ComfortCol0a" Width="Auto" />
+                                <ColumnDefinition x:Name="ComfortCol1" Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <ToggleSwitch x:Name="SmoothTransitionsToggle" Grid.Row="0" Grid.Column="0" Header="Smooth color &amp; power transitions" Toggled="OnSettingToggled" />
+                            <Slider x:Name="TransitionMsSlider" Grid.Row="0" Grid.Column="1" Header="Transition duration (ms)" Minimum="120" Maximum="1200" StepFrequency="40" Value="420" ValueChanged="OnComfortSliderChanged" />
+                        </Grid>
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <Slider x:Name="MaxBrightCapSlider" Header="Maximum brightness ceiling (%)" Minimum="10" Maximum="100" Value="100" ValueChanged="OnComfortSliderChanged" />
+                            <Slider x:Name="MinGlowSlider" Grid.Column="1" Header="Minimum ambient glow (%)" Minimum="0" Maximum="20" Value="0" ValueChanged="OnComfortSliderChanged" />
+                        </Grid>
+                        <Grid x:Name="ComfortRow3" ColumnSpacing="14" RowSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="ComfortCol0b" Width="Auto" />
+                                <ColumnDefinition x:Name="ComfortCol3" Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <ToggleSwitch x:Name="FlashSoftenToggle" Grid.Row="0" Grid.Column="0" Header="Soften sudden flashes" Toggled="OnSettingToggled" />
+                            <Slider x:Name="MaxChangeSlider" Grid.Row="0" Grid.Column="1" Header="Transition speed limit (RGB/sec)" Minimum="60" Maximum="600" StepFrequency="20" Value="320" ValueChanged="OnComfortSliderChanged" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- History & Diagnostics -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Diagnostics &amp; History" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                        <ToggleSwitch x:Name="HistoryToggle" Header="Keep optional 7-day local state history (up to 200 entries)" Toggled="OnSettingToggled" />
+                        <Grid x:Name="DiagButtonsGrid" ColumnSpacing="8" RowSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition x:Name="DiagExtraCol" Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8">
+                                <Button Content="Export Report" Click="OnExportDiagnosticsClick" ToolTipService.ToolTip="Export Troubleshooting Report" />
+                                <Button Content="Clear History" Click="OnClearHistoryClick" />
+                            </StackPanel>
+                            <StackPanel x:Name="DiagSecondaryButtons" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                <Button Content="Open Data Folder" Click="OnOpenDataFolderClick" />
+                                <Button Content="Quit LumenSync" Click="OnQuitClick" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

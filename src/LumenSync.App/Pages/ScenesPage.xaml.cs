@@ -16,6 +16,7 @@ public sealed partial class ScenesPage : Page
     private const string AllDevicesTag = "__ALL__";
     private string _selectedTargetId = AllDevicesTag;
     private bool _suppressTarget = true;
+    private bool _isCompact;
 
     public ScenesPage()
     {
@@ -23,8 +24,62 @@ public sealed partial class ScenesPage : Page
         Loaded += (_, _) =>
         {
             PopulateTargetDevices();
+            ApplyResponsiveLayout();
             RebuildLists();
         };
+    }
+
+    private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 740;
+        if (compact != _isCompact)
+        {
+            _isCompact = compact;
+            ApplyResponsiveLayout();
+            RebuildLists();
+        }
+    }
+
+    private void ApplyResponsiveLayout()
+    {
+        if (_isCompact)
+        {
+            HeaderActionCol.Width = new GridLength(0);
+            Grid.SetRow(HeaderActionsPanel, 1);
+            Grid.SetColumn(HeaderActionsPanel, 0);
+            HeaderActionsPanel.HorizontalAlignment = HorizontalAlignment.Left;
+
+            ToolbarExtraCol.Width = new GridLength(0);
+            Grid.SetRow(ToolbarButtonsPanel, 1);
+            Grid.SetColumn(ToolbarButtonsPanel, 0);
+            Grid.SetColumnSpan(ToolbarButtonsPanel, 2);
+            ToolbarButtonsPanel.HorizontalAlignment = HorizontalAlignment.Left;
+
+            PalettesActionCol.Width = new GridLength(0);
+            Grid.SetRow(ImageExtractPanel, 1);
+            Grid.SetColumn(ImageExtractPanel, 0);
+            ImageExtractPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+            ImagePathBox.MinWidth = 0;
+        }
+        else
+        {
+            HeaderActionCol.Width = GridLength.Auto;
+            Grid.SetRow(HeaderActionsPanel, 0);
+            Grid.SetColumn(HeaderActionsPanel, 1);
+            HeaderActionsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+
+            ToolbarExtraCol.Width = GridLength.Auto;
+            Grid.SetRow(ToolbarButtonsPanel, 0);
+            Grid.SetColumn(ToolbarButtonsPanel, 2);
+            Grid.SetColumnSpan(ToolbarButtonsPanel, 1);
+            ToolbarButtonsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+
+            PalettesActionCol.Width = GridLength.Auto;
+            Grid.SetRow(ImageExtractPanel, 0);
+            Grid.SetColumn(ImageExtractPanel, 1);
+            ImageExtractPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            ImagePathBox.MinWidth = 200;
+        }
     }
 
     private void PopulateTargetDevices()
@@ -76,11 +131,7 @@ public sealed partial class ScenesPage : Page
         {
             var sc = scenes[i];
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
 
             RgbColor.TryParseHex(sc.PreviewHex, out var swCol);
             var swatch = new Border
@@ -90,18 +141,23 @@ public sealed partial class ScenesPage : Page
                 CornerRadius = new CornerRadius(6),
                 Background = new SolidColorBrush(Color.FromArgb(255, swCol.R, swCol.G, swCol.B)),
                 BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                BorderThickness = new Thickness(1)
+                BorderThickness = new Thickness(1),
+                VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetColumn(swatch, 0);
 
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = sc.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+            info.Children.Add(new TextBlock
+            {
+                Text = sc.Name,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
             info.Children.Add(new TextBlock
             {
                 Text = $"{sc.Mode} · {sc.Brightness}% {(string.IsNullOrWhiteSpace(sc.Description) ? "" : $"· {sc.Description}")}",
-                Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
+                Style = (Style)Application.Current.Resources["MutedCaptionStyle"],
+                TextWrapping = TextWrapping.Wrap
             });
-            Grid.SetColumn(info, 1);
 
             var hotkeyBox = new TextBox { PlaceholderText = "Ctrl+Shift+1", Text = sc.GlobalHotkey ?? "", VerticalAlignment = VerticalAlignment.Center };
             hotkeyBox.LostFocus += (_, _) =>
@@ -110,7 +166,6 @@ public sealed partial class ScenesPage : Page
                 AppController.Current.Engine.SaveSettings();
                 AppController.Current.SyncHotkeys();
             };
-            Grid.SetColumn(hotkeyBox, 2);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
             var applyBtn = new Button { Content = "Apply", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
@@ -175,12 +230,53 @@ public sealed partial class ScenesPage : Page
             actions.Children.Add(upBtn);
             actions.Children.Add(dupBtn);
             actions.Children.Add(delBtn);
-            Grid.SetColumn(actions, 3);
 
-            grid.Children.Add(swatch);
-            grid.Children.Add(info);
-            grid.Children.Add(hotkeyBox);
-            grid.Children.Add(actions);
+            if (_isCompact)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                Grid.SetRow(swatch, 0);
+                Grid.SetColumn(swatch, 0);
+                Grid.SetRow(info, 0);
+                Grid.SetColumn(info, 1);
+
+                var bottomRow = new Grid { ColumnSpacing = 8 };
+                bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(hotkeyBox, 0);
+                Grid.SetColumn(actions, 1);
+                bottomRow.Children.Add(hotkeyBox);
+                bottomRow.Children.Add(actions);
+
+                Grid.SetRow(bottomRow, 1);
+                Grid.SetColumn(bottomRow, 0);
+                Grid.SetColumnSpan(bottomRow, 2);
+
+                grid.Children.Add(swatch);
+                grid.Children.Add(info);
+                grid.Children.Add(bottomRow);
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetColumn(swatch, 0);
+                Grid.SetColumn(info, 1);
+                Grid.SetColumn(hotkeyBox, 2);
+                Grid.SetColumn(actions, 3);
+
+                grid.Children.Add(swatch);
+                grid.Children.Add(info);
+                grid.Children.Add(hotkeyBox);
+                grid.Children.Add(actions);
+            }
+
             card.Child = grid;
             ScenesListPanel.Children.Add(card);
         }
@@ -190,10 +286,16 @@ public sealed partial class ScenesPage : Page
         foreach (var pal in AppController.Current.Settings.Palettes)
         {
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var row = new Grid();
-            var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(new TextBlock { Text = pal.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, MinWidth = 130, VerticalAlignment = VerticalAlignment.Center });
+            var row = new Grid { ColumnSpacing = 10, RowSpacing = 8 };
+            var nameText = new TextBlock
+            {
+                Text = pal.Name,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
 
+            var swatchesPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
             foreach (var hex in pal.ColorsHex.Take(8))
             {
                 if (RgbColor.TryParseHex(hex, out var c))
@@ -218,7 +320,7 @@ public sealed partial class ScenesPage : Page
                         }
                         AppController.Current.Engine.NotifySettingsMutated();
                     };
-                    left.Children.Add(chip);
+                    swatchesPanel.Children.Add(chip);
                 }
             }
 
@@ -234,8 +336,40 @@ public sealed partial class ScenesPage : Page
                 AppController.Current.Engine.NotifySettingsMutated();
             };
 
-            row.Children.Add(left);
-            row.Children.Add(applyFxBtn);
+            if (_isCompact)
+            {
+                row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetRow(nameText, 0);
+                Grid.SetColumn(nameText, 0);
+                Grid.SetRow(applyFxBtn, 0);
+                Grid.SetColumn(applyFxBtn, 1);
+                Grid.SetRow(swatchesPanel, 1);
+                Grid.SetColumn(swatchesPanel, 0);
+                Grid.SetColumnSpan(swatchesPanel, 2);
+
+                row.Children.Add(nameText);
+                row.Children.Add(applyFxBtn);
+                row.Children.Add(swatchesPanel);
+            }
+            else
+            {
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                Grid.SetColumn(nameText, 0);
+                Grid.SetColumn(swatchesPanel, 1);
+                Grid.SetColumn(applyFxBtn, 2);
+
+                row.Children.Add(nameText);
+                row.Children.Add(swatchesPanel);
+                row.Children.Add(applyFxBtn);
+            }
+
             card.Child = row;
             PalettesPanel.Children.Add(card);
         }

@@ -15,10 +15,24 @@
     <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
     <SelfContained>false</SelfContained>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Preserve JSON reflection & all LumenSync assemblies when publishing trimmed builds -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
+    <TrimmerRootAssembly Include="LumenSync" />
+    <TrimmerRootAssembly Include="LumenSync.Core" />
+    <TrimmerRootAssembly Include="LumenSync.Hardware" />
+    <TrimmerRootAssembly Include="Microsoft.WinUI" />
+    <TrimmerRootAssembly Include="WinRT.Runtime" />
+    <TrimmerRootAssembly Include="Microsoft.InteractiveExperiences.Projection" />
+  </ItemGroup>
+
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260209005" />
+    <!-- Modular Windows App SDK 1.8: omit unused AI, ML/OnnxRuntime, and Widgets projections -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260204000" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="1.8.260209005" />
   </ItemGroup>
 
   <ItemGroup>

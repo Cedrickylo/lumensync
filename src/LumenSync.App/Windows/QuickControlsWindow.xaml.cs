@@ -22,7 +22,10 @@ public sealed partial class QuickControlsWindow : Window
     private readonly IntPtr _hwnd;
     private string _selectedTargetId = AllDevicesTag;
     private string _lastComboSig = string.Empty;
+    private string _miniBarLayoutKey = string.Empty;
+    private SolidColorBrush[] _miniBarBrushes = Array.Empty<SolidColorBrush>();
     private bool _suppressEvents = true;
+    private bool _isClosing;
 
     public QuickControlsWindow()
     {
@@ -51,9 +54,14 @@ public sealed partial class QuickControlsWindow : Window
         AppController.Current.Engine.PreviewUpdated += OnPreviewUpdated;
         Closed += (_, _) =>
         {
+            _isClosing = true;
             Activated -= OnWindowActivated;
             AppController.Current.Engine.StateChanged -= OnEngineChanged;
             AppController.Current.Engine.PreviewUpdated -= OnPreviewUpdated;
+            _miniBarLayoutKey = string.Empty;
+            _miniBarBrushes = Array.Empty<SolidColorBrush>();
+            MiniLedBar.Children.Clear();
+            FavoritesGrid.Children.Clear();
         };
 
         RefreshUi();
@@ -98,26 +106,42 @@ public sealed partial class QuickControlsWindow : Window
         catch { }
     }
 
+    private void DismissWindow()
+    {
+        if (_isClosing) return;
+        _isClosing = true;
+        Close();
+    }
+
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        // Do not auto-hide while the device dropdown popup is open or when Keep on top is checked
+        // Do not auto-dismiss while the device dropdown popup is open or when Keep on top is checked
         if (args.WindowActivationState == WindowActivationState.Deactivated
             && KeepOnTopCheck.IsChecked != true
             && !QuickDeviceCombo.IsDropDownOpen)
         {
-            _appWindow.Hide();
+            DismissWindow();
         }
     }
 
-    private void OnEngineChanged() => DispatcherQueue.TryEnqueue(RefreshUi);
-
-    private void OnPreviewUpdated(IReadOnlyList<LightDeviceSnapshot> snaps) => DispatcherQueue.TryEnqueue(() =>
+    private void OnEngineChanged()
     {
-        var snap = _selectedTargetId == AllDevicesTag
-            ? snaps.FirstOrDefault()
-            : snaps.FirstOrDefault(s => s.Id == _selectedTargetId) ?? snaps.FirstOrDefault();
-        RenderMiniBar(snap);
-    });
+        if (_isClosing) return;
+        DispatcherQueue.TryEnqueue(() => { if (!_isClosing) RefreshUi(); });
+    }
+
+    private void OnPreviewUpdated(IReadOnlyList<LightDeviceSnapshot> snaps)
+    {
+        if (_isClosing) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isClosing) return;
+            var snap = _selectedTargetId == AllDevicesTag
+                ? snaps.FirstOrDefault()
+                : snaps.FirstOrDefault(s => s.Id == _selectedTargetId) ?? snaps.FirstOrDefault();
+            RenderMiniBar(snap);
+        });
+    }
 
     private void SyncDeviceComboIfChanged(List<LightDeviceSnapshot> snaps)
     {
@@ -225,35 +249,62 @@ public sealed partial class QuickControlsWindow : Window
 
     private void RenderMiniBar(LightDeviceSnapshot? snap)
     {
-        MiniLedBar.Children.Clear();
-        MiniLedBar.ColumnDefinitions.Clear();
         var cols = snap?.CurrentPreviewColors;
+        bool isBle = snap?.Transport == DeviceTransport.ElkBledomBle;
+        string layoutKey = isBle ? "BLE:1" : "STRIP:28";
 
-        if (snap?.Transport == DeviceTransport.ElkBledomBle)
+        if (isBle)
         {
-            var c = cols is { Length: > 0 } && snap.PowerOn ? cols[0] : new RgbColor(40, 44, 56);
-            MiniLedBar.Children.Add(new Border
+            var c = cols is { Length: > 0 } && snap!.PowerOn ? cols[0] : new RgbColor(40, 44, 56);
+            var uiColor = Color.FromArgb(255, c.R, c.G, c.B);
+            if (_miniBarLayoutKey != layoutKey)
             {
-                CornerRadius = new CornerRadius(4),
-                Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
-            });
+                _miniBarLayoutKey = layoutKey;
+                MiniLedBar.Children.Clear();
+                MiniLedBar.ColumnDefinitions.Clear();
+                var brush = new SolidColorBrush(uiColor);
+                _miniBarBrushes = new[] { brush };
+                MiniLedBar.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    Background = brush
+                });
+            }
+            else
+            {
+                _miniBarBrushes[0].Color = uiColor;
+            }
             return;
         }
 
-        int slots = 28;
-        for (int i = 0; i < slots; i++)
+        const int slots = 28;
+        if (_miniBarLayoutKey != layoutKey)
         {
-            MiniLedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var c = (cols is { Length: > 0 } && snap?.PowerOn == true)
-                ? cols[Math.Clamp(i * cols.Length / slots, 0, cols.Length - 1)]
-                : new RgbColor(36, 40, 50);
-            var cell = new Border
+            _miniBarLayoutKey = layoutKey;
+            MiniLedBar.Children.Clear();
+            MiniLedBar.ColumnDefinitions.Clear();
+            _miniBarBrushes = new SolidColorBrush[slots];
+            for (int i = 0; i < slots; i++)
             {
-                CornerRadius = new CornerRadius(2),
-                Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
-            };
-            Grid.SetColumn(cell, i);
-            MiniLedBar.Children.Add(cell);
+                MiniLedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var brush = new SolidColorBrush(Color.FromArgb(255, 36, 40, 50));
+                _miniBarBrushes[i] = brush;
+                var cell = new Border
+                {
+                    CornerRadius = new CornerRadius(2),
+                    Background = brush
+                };
+                Grid.SetColumn(cell, i);
+                MiniLedBar.Children.Add(cell);
+            }
+        }
+
+        for (int i = 0; i < _miniBarBrushes.Length; i++)
+        {
+            var c = (cols is { Length: > 0 } && snap?.PowerOn == true)
+                ? cols[Math.Clamp(i * cols.Length / _miniBarBrushes.Length, 0, cols.Length - 1)]
+                : new RgbColor(36, 40, 50);
+            _miniBarBrushes[i].Color = Color.FromArgb(255, c.R, c.G, c.B);
         }
     }
 
@@ -269,13 +320,13 @@ public sealed partial class QuickControlsWindow : Window
 
     private void OnOpenMainClick(object sender, RoutedEventArgs e)
     {
-        _appWindow.Hide();
+        DismissWindow();
         AppController.Current.ShowMainWindow();
     }
 
     private void OnEscapePressed(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
     {
-        _appWindow.Hide();
+        DismissWindow();
         e.Handled = true;
     }
 

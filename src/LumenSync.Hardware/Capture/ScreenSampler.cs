@@ -44,10 +44,23 @@ public sealed class ScreenSampler : IDisposable
     private bool _disposed;
 
     public string ActiveBackendName { get; private set; } = "Idle";
+    public bool HasActiveResources => _dxgi.HasAllocatedResources || _memDc != IntPtr.Zero || _dibBitmap != IntPtr.Zero;
 
     public ScreenSampler()
     {
-        EnsureSurface();
+        // Surfaces and D3D11/DXGI resources are allocated lazily only when Screen/Blend capture runs
+    }
+
+    public void ReleaseIdleResources()
+    {
+        lock (_captureLock)
+        {
+            if (_disposed) return;
+            _dxgi.ReleaseCaptureResources();
+            ReleaseGdiSurfaceUnsafe();
+            ActiveBackendName = "Idle";
+            _grid.HasValidFrame = false;
+        }
     }
 
     public static List<DisplayInfo> EnumerateDisplays()
@@ -522,6 +535,20 @@ public sealed class ScreenSampler : IDisposable
             (byte)Math.Clamp(Math.Round(b * 255.0), 0, 255));
     }
 
+    private void ReleaseGdiSurfaceUnsafe()
+    {
+        if (_memDc != IntPtr.Zero)
+        {
+            if (_oldBitmap != IntPtr.Zero) SelectObject(_memDc, _oldBitmap);
+            if (_dibBitmap != IntPtr.Zero) DeleteObject(_dibBitmap);
+            DeleteDC(_memDc);
+            _memDc = IntPtr.Zero;
+            _oldBitmap = IntPtr.Zero;
+            _dibBitmap = IntPtr.Zero;
+            _dibBits = IntPtr.Zero;
+        }
+    }
+
     public void Dispose()
     {
         lock (_captureLock)
@@ -529,15 +556,7 @@ public sealed class ScreenSampler : IDisposable
             if (_disposed) return;
             _disposed = true;
             _dxgi.Dispose();
-            if (_memDc != IntPtr.Zero)
-            {
-                if (_oldBitmap != IntPtr.Zero) SelectObject(_memDc, _oldBitmap);
-                if (_dibBitmap != IntPtr.Zero) DeleteObject(_dibBitmap);
-                DeleteDC(_memDc);
-                _memDc = IntPtr.Zero;
-                _dibBitmap = IntPtr.Zero;
-                _dibBits = IntPtr.Zero;
-            }
+            ReleaseGdiSurfaceUnsafe();
         }
     }
 

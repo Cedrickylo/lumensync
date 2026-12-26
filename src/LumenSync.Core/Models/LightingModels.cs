@@ -234,16 +234,6 @@ public sealed class AmbientSensorSettings
 
 public sealed class OptInIntegrationsSettings
 {
-    public bool LocalApiEnabled { get; set; } = false;
-    public int LocalApiPort { get; set; } = 48721;
-    public bool LocalApiAllowCapture { get; set; } = false;
-    public string LocalApiToken { get; set; } = string.Empty;
-
-    public bool PhoneRemoteEnabled { get; set; } = false;
-    public int PhoneRemotePort { get; set; } = 48722;
-    public string? PhoneRemoteBindInterface { get; set; }
-    public string? PhoneRemoteTargetDeviceId { get; set; }
-
     public bool Cs2TelemetryEnabled { get; set; } = false;
     public int Cs2TelemetryPort { get; set; } = 48723;
     public string Cs2AuthToken { get; set; } = string.Empty;

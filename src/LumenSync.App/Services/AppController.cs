@@ -25,6 +25,7 @@ public sealed class AppController : IAsyncDisposable
 
     /// <summary>Currently active device ID selected in the persistent header (shared across Control, Studio, etc.).</summary>
     public string? SelectedDeviceId { get; set; }
+    public bool IsMainWindowVisible { get; private set; }
     public event Action? SelectedDeviceChanged;
 
     private MainWindow? _mainWindow;
@@ -65,15 +66,17 @@ public sealed class AppController : IAsyncDisposable
         Tray.SyncGlobalHotkeys(Settings.Scenes);
         Integrations.SyncListenersFromSettings();
 
-        // Always create MainWindow on UI thread so WinUI 3's DispatcherQueue stays alive even when minimized to tray
-        EnsureMainWindowCreatedSync();
+        // Always create MainWindow on UI thread so WinUI 3's DispatcherQueue stays alive even when minimized to tray,
+        // but skip loading pages & Mica backdrop when starting minimized
+        EnsureMainWindowCreatedSync(startMinimized);
         if (startMinimized)
         {
-            _mainWindow!.HideToTray();
+            IsMainWindowVisible = false;
             Engine.SetMainWindowVisibility(false);
         }
         else
         {
+            IsMainWindowVisible = true;
             _mainWindow!.RestoreAndBringToFront();
             Engine.SetMainWindowVisibility(true);
         }
@@ -102,11 +105,11 @@ public sealed class AppController : IAsyncDisposable
         UiDispatcher.TryEnqueue(() => _mainWindow?.PopInPageSubView());
     }
 
-    private void EnsureMainWindowCreatedSync()
+    private void EnsureMainWindowCreatedSync(bool startMinimized = false)
     {
         if (_mainWindow is null)
         {
-            _mainWindow = new MainWindow();
+            _mainWindow = new MainWindow(startMinimized);
             _mainWindow.Closed += OnMainWindowClosed;
             ApplyThemeToWindow(_mainWindow);
         }
@@ -114,7 +117,8 @@ public sealed class AppController : IAsyncDisposable
 
     private void ShowMainWindowSync()
     {
-        EnsureMainWindowCreatedSync();
+        EnsureMainWindowCreatedSync(startMinimized: false);
+        IsMainWindowVisible = true;
         _mainWindow!.RestoreAndBringToFront();
         Engine.SetMainWindowVisibility(true);
     }
@@ -126,7 +130,14 @@ public sealed class AppController : IAsyncDisposable
             if (_quickWindow is null)
             {
                 _quickWindow = new Windows.QuickControlsWindow();
-                _quickWindow.Closed += (_, _) => _quickWindow = null;
+                _quickWindow.Closed += (_, _) =>
+                {
+                    _quickWindow = null;
+                    if (!IsMainWindowVisible)
+                    {
+                        Engine.RequestBackgroundMemoryTrim();
+                    }
+                };
                 ApplyThemeToWindow(_quickWindow);
             }
             _quickWindow.ShowAtTrayPosition(anchorToTray);
@@ -292,10 +303,12 @@ public sealed class AppController : IAsyncDisposable
         if (!_isExiting && Settings.MinimizeToTrayOnClose)
         {
             args.Handled = true;
+            IsMainWindowVisible = false;
             _mainWindow?.HideToTray();
             Engine.SetMainWindowVisibility(false);
             return;
         }
+        IsMainWindowVisible = false;
         _mainWindow = null;
     }
 

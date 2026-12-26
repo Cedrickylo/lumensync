@@ -5,6 +5,7 @@ using LumenSync.Core.Engine;
 using LumenSync.Core.Models;
 using LumenSync.Hardware.System;
 using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -25,10 +26,13 @@ public sealed partial class MainWindow : Window
     private string _lastSidebarSignature = string.Empty;
     private bool _suppressNav = true;
     private bool _suppressHeader = true;
+    private bool _isHiddenInTray;
 
-    public MainWindow()
+    public MainWindow(bool startMinimized = false)
     {
         InitializeComponent();
+
+        ContentFrame.CacheSize = 0;
 
         IntPtr hwnd = WindowNative.GetWindowHandle(this);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
@@ -52,19 +56,46 @@ public sealed partial class MainWindow : Window
         AppController.Current.Engine.StateChanged += OnEngineStateChanged;
         AppController.Current.SelectedDeviceChanged += OnSelectedDeviceChanged;
 
-        RebuildSidebarItemsIfChanged(force: true);
-        SelectSidebarByTag("home");
-        NavigateToTag("home");
-        RefreshHeaderAndFooter();
+        if (startMinimized)
+        {
+            _isHiddenInTray = true;
+            SystemBackdrop = null;
+            _appWindow.Hide();
+        }
+        else
+        {
+            RebuildSidebarItemsIfChanged(force: true);
+            SelectSidebarByTag("home");
+            NavigateToTag("home", forceNavigate: true);
+            RefreshHeaderAndFooter();
+        }
     }
 
-    public void HideToTray() => _appWindow.Hide();
+    public void HideToTray()
+    {
+        _isHiddenInTray = true;
+        _appWindow.Hide();
+
+        // Unload active XAML page tree & Mica backdrop while hidden in tray to minimize background RAM
+        _inPageBackAction = null;
+        ContentFrame.BackStack.Clear();
+        ContentFrame.Content = null;
+        SystemBackdrop = null;
+    }
 
     public void RestoreAndBringToFront()
     {
+        _isHiddenInTray = false;
+        SystemBackdrop ??= new MicaBackdrop { Kind = MicaKind.BaseAlt };
         _appWindow.Show();
         Activate();
         RebuildSidebarItemsIfChanged(force: false);
+        if (ContentFrame.Content is null)
+        {
+            SelectSidebarByTag(_currentNavTag);
+            NavigateToTag(_currentNavTag, forceNavigate: true);
+        }
+        UpdateHeaderPaddingForNavDisplayMode();
         RefreshHeaderAndFooter();
     }
 
@@ -166,12 +197,11 @@ public sealed partial class MainWindow : Window
                 }
             }
 
-            // 3. WORKSPACE (rich purposeful entries — no wasted empty sidebar!)
+            // 3. WORKSPACE (clean focused lighting workspace)
             NavView.MenuItems.Add(new NavigationViewItemHeader { Content = "Workspace" });
             NavView.MenuItems.Add(new NavigationViewItem { Content = "Scenes & Palettes", Tag = "scenes", Icon = new FontIcon { Glyph = "\uF0E2" } });
             NavView.MenuItems.Add(new NavigationViewItem { Content = "Studio", Tag = "studio", Icon = new FontIcon { Glyph = "\uE81E" } });
             NavView.MenuItems.Add(new NavigationViewItem { Content = "Routines & Timers", Tag = "routines", Icon = new FontIcon { Glyph = "\uE823" } });
-            NavView.MenuItems.Add(new NavigationViewItem { Content = "Integrations", Tag = "integrations", Icon = new FontIcon { Glyph = "\uE71B" } });
 
             SelectSidebarByTag(_currentNavTag);
         }
@@ -207,7 +237,7 @@ public sealed partial class MainWindow : Window
         finally { _suppressNav = prev; }
     }
 
-    private void NavigateToTag(string tag, bool isDrillIn = false)
+    private void NavigateToTag(string tag, bool isDrillIn = false, bool forceNavigate = false)
     {
         if (_inPageBackAction is not null)
         {
@@ -231,7 +261,7 @@ public sealed partial class MainWindow : Window
             var dev = AppController.Current.Engine.FindDeviceConfig(devId);
             _currentRootTitle = dev?.Name ?? "Light";
 
-            if (ContentFrame.CurrentSourcePageType != typeof(ControlPage))
+            if (forceNavigate || ContentFrame.Content is not ControlPage)
             {
                 ContentFrame.Navigate(typeof(ControlPage), devId, navTransition);
             }
@@ -251,7 +281,6 @@ public sealed partial class MainWindow : Window
             "scenes" => (typeof(ScenesPage), "Scenes & Palettes"),
             "studio" => (typeof(StudioPage), "Studio"),
             "routines" => (typeof(RoutinesPage), "Routines & Timers"),
-            "integrations" => (typeof(IntegrationsPage), "Integrations"),
             "devices" => (typeof(DevicesPage), "Device setup"),
             "settings" => (typeof(SettingsPage), "Settings"),
             "about" => (typeof(AboutPage), "About"),
@@ -259,7 +288,7 @@ public sealed partial class MainWindow : Window
         };
 
         _currentRootTitle = title;
-        if (ContentFrame.CurrentSourcePageType != pageType)
+        if (forceNavigate || ContentFrame.Content?.GetType() != pageType)
         {
             ContentFrame.Navigate(pageType, null, navTransition);
         }
@@ -320,6 +349,30 @@ public sealed partial class MainWindow : Window
         if (args.Index == 0 && _breadcrumbs.Count > 1) GoBackFromSubPage();
     }
 
+    private void OnNavViewLoaded(object sender, RoutedEventArgs e)
+        => UpdateHeaderPaddingForNavDisplayMode();
+
+    private void OnNavDisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args)
+        => UpdateHeaderPaddingForNavDisplayMode();
+
+    private void UpdateHeaderPaddingForNavDisplayMode()
+    {
+        bool isMinimal = NavView.DisplayMode == NavigationViewDisplayMode.Minimal;
+        if (isMinimal)
+        {
+            // Reserve left gutter for NavigationView's floating hamburger toggle button in Minimal mode
+            BreadcrumbHeaderBar.Padding = new Thickness(56, 8, 24, 6);
+            BreadcrumbHeaderBar.MinHeight = 44;
+            ControlHeaderBar.Padding = new Thickness(56, 0, 20, 0);
+        }
+        else
+        {
+            BreadcrumbHeaderBar.Padding = new Thickness(24, 14, 24, 6);
+            BreadcrumbHeaderBar.MinHeight = 0;
+            ControlHeaderBar.Padding = new Thickness(20, 0, 20, 0);
+        }
+    }
+
     private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
         bool narrow = e.NewSize.Width < 860;
@@ -328,13 +381,26 @@ public sealed partial class MainWindow : Window
         HeaderStatusCluster.Visibility = e.NewSize.Width < 700 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void OnEngineStateChanged() => DispatcherQueue.TryEnqueue(() =>
+    private void OnEngineStateChanged()
     {
-        RebuildSidebarItemsIfChanged(force: false);
-        RefreshHeaderAndFooter();
-    });
+        if (_isHiddenInTray) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isHiddenInTray) return;
+            RebuildSidebarItemsIfChanged(force: false);
+            RefreshHeaderAndFooter();
+        });
+    }
 
-    private void OnSelectedDeviceChanged() => DispatcherQueue.TryEnqueue(RefreshHeaderAndFooter);
+    private void OnSelectedDeviceChanged()
+    {
+        if (_isHiddenInTray) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isHiddenInTray) return;
+            RefreshHeaderAndFooter();
+        });
+    }
 
     private void RefreshHeaderAndFooter()
     {

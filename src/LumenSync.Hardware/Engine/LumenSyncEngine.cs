@@ -38,6 +38,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private readonly ConcurrentDictionary<string, double> _deviceFps = new();
     private readonly ConcurrentDictionary<string, long> _lastFrameTicks = new();
     private CancellationTokenSource? _usbHotPlugRetryCts;
+    private CancellationTokenSource? _debouncedSaveCts;
+    private CancellationTokenSource? _trimMemoryCts;
 
     private readonly ScreenSampler _screenSampler = new();
     private readonly WasapiAudioCapturer _audioCapturer = new();
@@ -56,9 +58,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private string? _calibratingDeviceId;
     private DateTimeOffset _calibrationExpiresAt;
 
-    // Routines, timers, cues, plugins, Game Mode, ALS override
+    // Routines, timers, cues, Game Mode, ALS override
     private readonly List<TemporaryColorCue> _activeCues = new();
-    private readonly List<DeclarativePluginManifest> _loadedPlugins = new();
     private DateTime _lastScheduleCheckMinute = DateTime.MinValue;
     private string? _lastForegroundProc;
     private bool _isSleeping;
@@ -87,7 +88,6 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public double LastRamPercent => _telemetryWatcher.LastRamPercent;
     public string ActiveCaptureBackend => _screenSampler.ActiveBackendName;
     public bool IsCalibrating => _calibratingDeviceId is not null;
-    public IReadOnlyList<DeclarativePluginManifest> LoadedPlugins => _loadedPlugins;
 
     public event Action? StateChanged;
     public event Action<IReadOnlyList<LightDeviceSnapshot>>? PreviewUpdated;
@@ -96,7 +96,6 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public LumenSyncEngine(AppSettings settings)
     {
         Settings = settings;
-        LoadDeclarativePlugins();
     }
 
     public int ConnectedDeviceCount => _transports.Values.Count(t => t.Status == ConnectionStatus.Connected);
@@ -114,9 +113,52 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     {
         _isMainWindowVisible = visible;
         EvaluatePowerAndLoopState();
-        if (!visible && ConnectedDeviceCount == 0 && Settings.TrimMemoryInTray)
+        if (!visible && Settings.TrimMemoryInTray)
         {
-            PowerEfficiencyManager.TrimWorkingSet();
+            RequestBackgroundMemoryTrim();
+        }
+        else if (visible)
+        {
+            CancelPendingMemoryTrim();
+        }
+    }
+
+    public void RequestBackgroundMemoryTrim()
+    {
+        if (_isMainWindowVisible || !Settings.TrimMemoryInTray) return;
+
+        CancellationTokenSource cts;
+        lock (_stateLock)
+        {
+            _trimMemoryCts?.Cancel();
+            _trimMemoryCts?.Dispose();
+            _trimMemoryCts = new CancellationTokenSource();
+            cts = _trimMemoryCts;
+        }
+
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Give unloaded WinUI 3 pages/windows a moment to detach before compacting + trimming
+                await Task.Delay(400, token).ConfigureAwait(false);
+                if (!_isMainWindowVisible && !token.IsCancellationRequested)
+                {
+                    PowerEfficiencyManager.TrimWorkingSet(compactLoh: true);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, token);
+    }
+
+    private void CancelPendingMemoryTrim()
+    {
+        lock (_stateLock)
+        {
+            _trimMemoryCts?.Cancel();
+            _trimMemoryCts?.Dispose();
+            _trimMemoryCts = null;
         }
     }
 
@@ -870,12 +912,56 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         EvaluatePowerAndLoopState();
     }
 
-    public void NotifySettingsMutated()
+    public void NotifySettingsMutated(bool debounceSave = false)
     {
-        SaveSettings();
+        if (debounceSave)
+        {
+            ScheduleDebouncedSave();
+        }
+        else
+        {
+            CancelDebouncedSave();
+            SaveSettings();
+        }
         _ = ApplyAllStaticStatesAsync();
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
+    }
+
+    private void ScheduleDebouncedSave()
+    {
+        CancellationTokenSource cts;
+        lock (_stateLock)
+        {
+            _debouncedSaveCts?.Cancel();
+            _debouncedSaveCts?.Dispose();
+            _debouncedSaveCts = new CancellationTokenSource();
+            cts = _debouncedSaveCts;
+        }
+
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(320, token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested)
+                {
+                    SaveSettings();
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, token);
+    }
+
+    private void CancelDebouncedSave()
+    {
+        lock (_stateLock)
+        {
+            _debouncedSaveCts?.Cancel();
+            _debouncedSaveCts?.Dispose();
+            _debouncedSaveCts = null;
+        }
     }
 
     public void SaveSettings()
@@ -962,39 +1048,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
-    public void LoadDeclarativePlugins()
-    {
-        _loadedPlugins.Clear();
-        if (!Directory.Exists(SettingsStore.PluginsDirectory)) return;
-        foreach (var file in Directory.GetFiles(SettingsStore.PluginsDirectory, "*.json"))
-        {
-            try
-            {
-                var manifest = JsonSerializer.Deserialize<DeclarativePluginManifest>(File.ReadAllText(file), SettingsStore.JsonOptions);
-                if (manifest is not null)
-                {
-                    manifest.EnabledForSession = false;
-                    _loadedPlugins.Add(manifest);
-                }
-            }
-            catch { }
-        }
-    }
-
     public void HandleGameEvent(string game, string eventName)
     {
-        foreach (var plugin in _loadedPlugins.Where(p => p.EnabledForSession))
-        {
-            var rule = plugin.GameEventRules.FirstOrDefault(r =>
-                r.Game.Equals(game, StringComparison.OrdinalIgnoreCase) &&
-                r.EventName.Equals(eventName, StringComparison.OrdinalIgnoreCase));
-            if (rule is not null && RgbColor.TryParseHex(rule.ColorHex, out var c))
-            {
-                TriggerTemporaryCue(c, rule.DurationMs, rule.Zone, $"{game}:{eventName}");
-                return;
-            }
-        }
-
         if (game.Equals("cs2", StringComparison.OrdinalIgnoreCase) && Settings.Integrations.Cs2TelemetryEnabled)
         {
             (RgbColor col, int ms, ZoneSelectionKind zone) = eventName.ToLowerInvariant() switch
@@ -1181,6 +1236,10 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         {
             StopRenderLoop();
             _audioCapturer.Stop();
+            if (_screenSampler.HasActiveResources)
+            {
+                _screenSampler.ReleaseIdleResources();
+            }
         }
     }
 
@@ -1314,6 +1373,12 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private async Task RenderLoopAsync(CancellationToken ct)
     {
         var audioSamples = new float[AudioFftAnalyzer.FftSize];
+        var active = new List<(LightDeviceConfig Cfg, ILightDeviceTransport Tr, bool Power, LightingMode Mode, int Bright, ModeTuningSet Tuning)>(8);
+        var groupAverages = new Dictionary<string, RgbColor>(4);
+        var logicalBuf = new RgbColor[127];
+        var targetDispBuf = new RgbColor[127];
+        var smoothedDispBuf = new RgbColor[127];
+        var physicalBuf = new RgbColor[127];
         double lastLoopSec = _clock.Elapsed.TotalSeconds;
         double lastScreenCaptureSec = -10.0;
         SampledScreenGrid? cachedScreenGrid = null;
@@ -1337,7 +1402,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 TickRoutinesAndSensors(1.0);
             }
 
-            List<(LightDeviceConfig Cfg, ILightDeviceTransport Tr, bool Power, LightingMode Mode, int Bright, ModeTuningSet Tuning)> active = new();
+            active.Clear();
             bool anyScreen = false;
             bool anyAudio = false;
             bool anyPcLoad = false;
@@ -1416,6 +1481,10 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             else
             {
                 cachedScreenGrid = null;
+                if (_screenSampler.HasActiveResources)
+                {
+                    _screenSampler.ReleaseIdleResources();
+                }
             }
 
             AudioAnalysisFrame? audioFrame = null;
@@ -1439,7 +1508,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 activeCue = _activeCues.LastOrDefault();
             }
 
-            var groupAverages = new Dictionary<string, RgbColor>();
+            groupAverages.Clear();
             RgbColor? primaryRobobloqAvg = null;
             bool anyTransitionCompleted = false;
 
@@ -1510,25 +1579,25 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     ? Math.Clamp(item.Cfg.Calibration.LedCount, 1, 127)
                     : 1;
 
-                var logical = new RgbColor[ledCount];
+                Array.Clear(logicalBuf, 0, ledCount);
                 int overrideBright = item.Bright;
-                RenderDeviceLogicalColors(item.Cfg, item.Mode, item.Tuning, screenGrid, audioFrame, groupAverages, primaryRobobloqAvg, nowSec, logical, ref overrideBright);
+                RenderDeviceLogicalColors(item.Cfg, item.Mode, item.Tuning, screenGrid, audioFrame, groupAverages, primaryRobobloqAvg, nowSec, logicalBuf.AsSpan(0, ledCount), ref overrideBright);
 
                 if (activeCue is not null)
                 {
                     var cueZone = new StudioZone { SelectionKind = activeCue.Zone };
-                    for (int i = 0; i < logical.Length; i++)
+                    for (int i = 0; i < ledCount; i++)
                     {
-                        if (EffectRenderer.ZoneContainsLed(cueZone, i, logical.Length, item.Cfg.Calibration))
-                            logical[i] = activeCue.Color;
+                        if (EffectRenderer.ZoneContainsLed(cueZone, i, ledCount, item.Cfg.Calibration))
+                            logicalBuf[i] = activeCue.Color;
                     }
                 }
 
                 if (item.Cfg.Transport == DeviceTransport.RobobloqUsb)
                 {
                     long ar = 0, ag = 0, ab = 0;
-                    for (int i = 0; i < logical.Length; i++) { ar += logical[i].R; ag += logical[i].G; ab += logical[i].B; }
-                    var avg = new RgbColor((byte)(ar / logical.Length), (byte)(ag / logical.Length), (byte)(ab / logical.Length));
+                    for (int i = 0; i < ledCount; i++) { ar += logicalBuf[i].R; ag += logicalBuf[i].G; ab += logicalBuf[i].B; }
+                    var avg = new RgbColor((byte)(ar / ledCount), (byte)(ag / ledCount), (byte)(ab / ledCount));
                     primaryRobobloqAvg ??= avg;
                     if (item.Cfg.SyncGroupId is not null) groupAverages[item.Cfg.SyncGroupId] = avg;
                 }
@@ -1542,14 +1611,14 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     }
                     else
                     {
-                        byte[] packed = new byte[logical.Length * 3];
-                        for (int i = 0; i < logical.Length; i++)
+                        byte[] packed = new byte[ledCount * 3];
+                        for (int i = 0; i < ledCount; i++)
                         {
-                            packed[i * 3 + 0] = logical[i].R;
-                            packed[i * 3 + 1] = logical[i].G;
-                            packed[i * 3 + 2] = logical[i].B;
+                            packed[i * 3 + 0] = logicalBuf[i].R;
+                            packed[i * 3 + 1] = logicalBuf[i].G;
+                            packed[i * 3 + 2] = logicalBuf[i].B;
                         }
-                        _activeRecording.LedCount = logical.Length;
+                        _activeRecording.LedCount = ledCount;
                         _activeRecording.Frames.Add(new RgbSequenceFrame { TimeSeconds = elapsed, PackedRgb = packed });
                     }
                 }
@@ -1563,6 +1632,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 }
 
                 var smoother = _smoothers.GetOrAdd(item.Cfg.Id, _ => new DeviceColorSmoother());
+                bool capturePreview = !gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming;
 
                 if (transition is not null)
                 {
@@ -1576,24 +1646,23 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     double targetScale = cappedBright / 100.0;
                     byte minGlow = (byte)Math.Clamp(Math.Round(Settings.Comfort.MinimumAmbientGlow / 100.0 * 255.0), 0, 51);
 
-                    var previewCopy = new RgbColor[ledCount];
                     for (int i = 0; i < ledCount; i++)
                     {
-                        var tgt = logical[i].Scale(targetScale);
+                        var tgt = logicalBuf[i].Scale(targetScale);
                         if (minGlow > 0 && tgt.R < minGlow && tgt.G < minGlow && tgt.B < minGlow)
                             tgt = new RgbColor(Math.Max(tgt.R, minGlow), Math.Max(tgt.G, minGlow), Math.Max(tgt.B, minGlow));
 
                         var startCol = SampleTransitionStart(transition.StartDisplayColors, i, ledCount);
                         var blended = RgbColor.Lerp(startCol, tgt, easedT);
-                        previewCopy[i] = blended;
+                        smoothedDispBuf[i] = blended;
                         prev[i] = blended;
-                        logical[i] = item.Cfg.Calibration.ColorMatrix.Apply(blended).RemapChannels(item.Cfg.Calibration.ChannelOrder);
+                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(blended).RemapChannels(item.Cfg.Calibration.ChannelOrder);
                     }
 
-                    smoother.SyncFromDisplay(previewCopy);
-                    if (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming)
+                    smoother.SyncFromDisplay(smoothedDispBuf.AsSpan(0, ledCount));
+                    if (capturePreview)
                     {
-                        _previewColors[item.Cfg.Id] = previewCopy;
+                        UpdatePreviewColorsInPlace(item.Cfg.Id, smoothedDispBuf.AsSpan(0, ledCount));
                     }
 
                     if (rawT >= 1.0)
@@ -1609,13 +1678,12 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     double targetScale = cappedBright / 100.0;
                     byte minGlow = (byte)Math.Clamp(Math.Round(Settings.Comfort.MinimumAmbientGlow / 100.0 * 255.0), 0, 51);
 
-                    var targetDisp = new RgbColor[ledCount];
                     for (int i = 0; i < ledCount; i++)
                     {
-                        var c = logical[i].Scale(targetScale);
+                        var c = logicalBuf[i].Scale(targetScale);
                         if (minGlow > 0 && c.R < minGlow && c.G < minGlow && c.B < minGlow)
                             c = new RgbColor(Math.Max(c.R, minGlow), Math.Max(c.G, minGlow), Math.Max(c.B, minGlow));
-                        targetDisp[i] = c;
+                        targetDispBuf[i] = c;
                     }
 
                     // Critically damped float spring smoother: eliminates first-frame color jumps on sudden screen cuts!
@@ -1651,18 +1719,17 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                         ? Math.Max(20.0, Settings.Comfort.MaxChangePerSecond)
                         : double.PositiveInfinity;
 
-                    var smoothedDisp = new RgbColor[ledCount];
-                    smoother.Step(targetDisp, smoothedDisp, smoothTimeSec, dt, maxSpeed);
+                    smoother.Step(targetDispBuf.AsSpan(0, ledCount), smoothedDispBuf.AsSpan(0, ledCount), smoothTimeSec, dt, maxSpeed);
 
                     for (int i = 0; i < ledCount; i++)
                     {
-                        prev[i] = smoothedDisp[i];
-                        logical[i] = item.Cfg.Calibration.ColorMatrix.Apply(smoothedDisp[i]).RemapChannels(item.Cfg.Calibration.ChannelOrder);
+                        prev[i] = smoothedDispBuf[i];
+                        logicalBuf[i] = item.Cfg.Calibration.ColorMatrix.Apply(smoothedDispBuf[i]).RemapChannels(item.Cfg.Calibration.ChannelOrder);
                     }
 
-                    if (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming)
+                    if (capturePreview)
                     {
-                        _previewColors[item.Cfg.Id] = smoothedDisp;
+                        UpdatePreviewColorsInPlace(item.Cfg.Id, smoothedDispBuf.AsSpan(0, ledCount));
                     }
                 }
 
@@ -1681,13 +1748,12 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 bool sent;
                 if (item.Cfg.Transport == DeviceTransport.RobobloqUsb)
                 {
-                    var physical = new RgbColor[ledCount];
-                    EffectRenderer.ApplyStripGeometry(logical, physical, item.Cfg.Calibration);
-                    sent = await item.Tr.SendFrameAsync(physical, item.Cfg.Calibration, ct).ConfigureAwait(false);
+                    EffectRenderer.ApplyStripGeometry(logicalBuf.AsSpan(0, ledCount), physicalBuf.AsSpan(0, ledCount), item.Cfg.Calibration);
+                    sent = await item.Tr.SendFrameAsync(physicalBuf.AsMemory(0, ledCount), item.Cfg.Calibration, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    sent = await item.Tr.SendSolidAsync(logical[0], calForSend, ct).ConfigureAwait(false);
+                    sent = await item.Tr.SendSolidAsync(logicalBuf[0], calForSend, ct).ConfigureAwait(false);
                 }
 
                 if (sent)
@@ -1974,10 +2040,22 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         return Math.Clamp(b, 0, 100);
     }
 
+    private void UpdatePreviewColorsInPlace(string deviceId, ReadOnlySpan<RgbColor> source)
+    {
+        if (!_previewColors.TryGetValue(deviceId, out var dst) || dst.Length != source.Length)
+        {
+            dst = new RgbColor[source.Length];
+            _previewColors[deviceId] = dst;
+        }
+        source.CopyTo(dst);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
+        CancelPendingMemoryTrim();
+        CancelDebouncedSave();
         _usbHotPlugRetryCts?.Cancel();
         _usbHotPlugRetryCts?.Dispose();
         StopRenderLoop();

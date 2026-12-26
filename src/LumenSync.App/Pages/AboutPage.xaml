@@ -2,121 +2,141 @@
 <Page
     x:Class="LumenSync.App.Pages.AboutPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    SizeChanged="OnPageSizeChanged">
     <Page.Transitions>
         <TransitionCollection>
             <NavigationThemeTransition />
         </TransitionCollection>
     </Page.Transitions>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,8,24,24">
-        <StackPanel Spacing="16" MaxWidth="980">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+        <Grid Padding="24,8,24,24">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="980" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="16">
 
-            <!-- Brand Identity Card -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <Grid ColumnSpacing="18">
+                <!-- Brand Identity Card -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <Grid x:Name="BrandGrid" ColumnSpacing="16" RowSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="BrandActionsCol" Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" Grid.Column="0" Width="54" Height="54" CornerRadius="12" Background="#151820"
+                                BorderBrush="#383E4A" BorderThickness="1.5" VerticalAlignment="Center">
+                            <Grid>
+                                <Border Height="4" Width="30" CornerRadius="2" VerticalAlignment="Top" Margin="0,10,0,0">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                            <GradientStop Color="#FFB258" Offset="0" />
+                                            <GradientStop Color="#60D2FC" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Border Height="19" Width="29" CornerRadius="3" VerticalAlignment="Bottom" Margin="0,0,0,12" BorderBrush="#E5E9F0" BorderThickness="2" />
+                                <Border Height="2.5" Width="16" CornerRadius="1.25" VerticalAlignment="Bottom" Margin="0,0,0,6" Background="#BAC4D4" />
+                            </Grid>
+                        </Border>
+
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="LumenSync" FontSize="20" FontWeight="SemiBold" />
+                                <Border CornerRadius="6" Padding="7,2" VerticalAlignment="Center"
+                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <TextBlock Text="v1.0.0" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="Lightweight native Windows 11 lighting studio unifying Robobloq USB monitor backlights and ELK-BLEDOM Bluetooth LE strips."
+                                       TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="BrandActionsPanel" Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Spacing="8"
+                                    VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <Button Content="Open Data Folder" Click="OnOpenDataFolderClick" />
+                            <Button Content="Export Diagnostics" Click="OnExportDiagnosticsClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <InfoBar x:Name="AboutInfoBar" IsOpen="False" Severity="Success" />
+
+                <!-- Architecture & Hardware Grid -->
+                <Grid x:Name="ArchHardwareGrid" ColumnSpacing="14" RowSpacing="14">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="ArchSecondCol" Width="*" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                    <Border Width="54" Height="54" CornerRadius="12" Background="#151820" BorderBrush="#383E4A" BorderThickness="1.5" VerticalAlignment="Center">
-                        <Grid>
-                            <Border Height="4" Width="30" CornerRadius="2" VerticalAlignment="Top" Margin="0,10,0,0">
-                                <Border.Background>
-                                    <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-                                        <GradientStop Color="#FFB258" Offset="0" />
-                                        <GradientStop Color="#60D2FC" Offset="1" />
-                                    </LinearGradientBrush>
-                                </Border.Background>
-                            </Border>
-                            <Border Height="19" Width="29" CornerRadius="3" VerticalAlignment="Bottom" Margin="0,0,0,12" BorderBrush="#E5E9F0" BorderThickness="2" />
-                            <Border Height="2.5" Width="16" CornerRadius="1.25" VerticalAlignment="Bottom" Margin="0,0,0,6" Background="#BAC4D4" />
-                        </Grid>
+                    <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Architecture &amp; Efficiency" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                            <TextBlock Text="• Native WinUI 3 + .NET 8 (Windows App Runtime 1.8) — zero WebView2 overhead" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Automatic Windows Efficiency Mode (EcoQoS) &amp; memory trim when idle or disconnected" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• GPU-accelerated DXGI Desktop Duplication for Game Mode &amp; WASAPI FFT audio analysis" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Pure user-mode HID &amp; Bluetooth LE communication — no extra drivers required" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
                     </Border>
 
-                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="LumenSync" FontSize="20" FontWeight="SemiBold" />
-                            <Border CornerRadius="6" Padding="7,2" VerticalAlignment="Center"
-                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <TextBlock Text="v1.0.0" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </Border>
+                    <Border x:Name="SupportedHardwareCard" Grid.Row="0" Grid.Column="1" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Supported Hardware" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                            <TextBlock Text="• Robobloq USB Monitor Backlights (VID 1A86 : PID FE07, 1–127 addressable LEDs, 1/2/3/4 sides)" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• ELK-BLEDOM / ELK-BLEDOB / MELK Bluetooth LE RGB strips (GATT FFF0/FFF3 &amp; FFE0/FFE1)" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Independent per-light control by default, optional Sync Groups &amp; Complementary Mood" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="RuntimeSummaryText" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                         </StackPanel>
-                        <TextBlock Text="Lightweight native Windows 11 lighting studio unifying Robobloq USB monitor backlights and ELK-BLEDOM Bluetooth LE strips."
-                                   TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
-                    </StackPanel>
-
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Content="Open Data Folder" Click="OnOpenDataFolderClick" />
-                        <Button Content="Export Diagnostics" Click="OnExportDiagnosticsClick" />
-                    </StackPanel>
+                    </Border>
                 </Grid>
-            </Border>
 
-            <InfoBar x:Name="AboutInfoBar" IsOpen="False" Severity="Success" />
+                <!-- Keyboard Shortcuts & Privacy -->
+                <Grid x:Name="ShortcutsPrivacyGrid" ColumnSpacing="14" RowSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="ShortcutsSecondCol" Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-            <!-- Architecture & Hardware Grid -->
-            <Grid ColumnSpacing="14" RowSpacing="14">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+                    <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Keyboard Shortcuts &amp; Tray" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                            <TextBlock Text="• Left-click tray icon — Open Quick Controls above system tray" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Double-click tray icon — Open LumenSync main window" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Right-click tray icon — Native dark-mode quick menu" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 — Home · Scenes · Device setup · Settings" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="• Escape (in Quick Controls) — Hide Quick Controls flyout" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
 
-                <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="Architecture &amp; Efficiency" Style="{StaticResource SectionTitleStyle}" Margin="0" />
-                        <TextBlock Text="• Native WinUI 3 + .NET 8 (Windows App Runtime 1.8) — zero WebView2 overhead" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="• Automatic Windows Efficiency Mode (EcoQoS) &amp; memory trim when idle or disconnected" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="• GPU-accelerated DXGI Desktop Duplication for Game Mode &amp; WASAPI FFT audio analysis" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="• Pure user-mode HID &amp; Bluetooth LE communication — no extra drivers required" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-                </Border>
+                    <Border x:Name="PrivacyCard" Grid.Row="0" Grid.Column="1" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Local-First Privacy &amp; Credits" Style="{StaticResource SectionTitleStyle}" Margin="0" />
+                            <TextBlock Text="All screen capture, audio FFT analysis, palettes, and lighting scenes stay strictly on your PC. No cloud accounts or background telemetry."
+                                       TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
+                            <TextBlock Text="Optional local integrations (Loopback API, Phone Remote, CS2 Telemetry, Declarative Plugins) remain disabled with zero open listeners until explicitly enabled."
+                                       TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
+                            <TextBlock Text="Inspired by mskutin/DynamicLight and RGB Prism."
+                                       Margin="0,4,0,0" TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
 
-                <Border Grid.Column="1" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="Supported Hardware" Style="{StaticResource SectionTitleStyle}" Margin="0" />
-                        <TextBlock Text="• Robobloq USB Monitor Backlights (VID 1A86 : PID FE07, 1–127 addressable LEDs, 1/2/3/4 sides)" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="• ELK-BLEDOM / ELK-BLEDOB / MELK Bluetooth LE RGB strips (GATT FFF0/FFF3 &amp; FFE0/FFE1)" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="• Independent per-light control by default, optional Sync Groups &amp; Complementary Mood" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="RuntimeSummaryText" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-
-            <!-- Keyboard Shortcuts & Privacy -->
-            <Grid ColumnSpacing="14" RowSpacing="14">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Keyboard Shortcuts &amp; Tray" Style="{StaticResource SectionTitleStyle}" Margin="0" />
-                        <TextBlock Text="• Left-click tray icon — Open Quick Controls above system tray" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock Text="• Double-click tray icon — Open LumenSync main window" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock Text="• Right-click tray icon — Native dark-mode quick menu" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock Text="• Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 — Home · Scenes · Device setup · Settings" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock Text="• Escape (in Quick Controls) — Hide Quick Controls flyout" Style="{StaticResource MutedCaptionStyle}" />
-                    </StackPanel>
-                </Border>
-
-                <Border Grid.Column="1" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Local-First Privacy &amp; Credits" Style="{StaticResource SectionTitleStyle}" Margin="0" />
-                        <TextBlock Text="All screen capture, audio FFT analysis, palettes, and lighting scenes stay strictly on your PC. No cloud accounts or background telemetry."
-                                   TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock Text="Optional local integrations (Loopback API, Phone Remote, CS2 Telemetry, Declarative Plugins) remain disabled with zero open listeners until explicitly enabled."
-                                   TextWrapping="Wrap" Style="{StaticResource MutedCaptionStyle}" />
-                        <TextBlock Text="Inspired by mskutin/DynamicLight and RGB Prism."
-                                   Margin="0,4,0,0" Style="{StaticResource MutedCaptionStyle}" />
-                    </StackPanel>
-                </Border>
-            </Grid>
-
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

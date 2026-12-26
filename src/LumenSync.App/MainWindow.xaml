@@ -44,6 +44,8 @@
                         CompactModeThresholdWidth="820"
                         ExpandedModeThresholdWidth="1040"
                         OpenPaneLength="216"
+                        Loaded="OnNavViewLoaded"
+                        DisplayModeChanged="OnNavDisplayModeChanged"
                         SelectionChanged="OnNavSelectionChanged">
 
             <NavigationView.FooterMenuItems>

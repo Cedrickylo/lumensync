@@ -12,11 +12,78 @@ namespace LumenSync.App.Pages;
 public sealed partial class SettingsPage : Page
 {
     private bool _suppress = true;
+    private bool _isCompact;
 
     public SettingsPage()
     {
         InitializeComponent();
-        Loaded += (_, _) => LoadSettings();
+        Loaded += (_, _) =>
+        {
+            ApplyResponsiveLayout();
+            LoadSettings();
+        };
+    }
+
+    private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 740;
+        if (compact != _isCompact)
+        {
+            _isCompact = compact;
+            ApplyResponsiveLayout();
+        }
+    }
+
+    private void ApplyResponsiveLayout()
+    {
+        if (_isCompact)
+        {
+            AppearCol2.Width = new GridLength(0);
+            Grid.SetRow(DensityCombo, 1); Grid.SetColumn(DensityCombo, 0);
+
+            GameCol1.Width = new GridLength(1, GridUnitType.Star);
+            GameCol2.Width = new GridLength(0);
+            Grid.SetColumnSpan(GamePolicyCombo, 2);
+            Grid.SetRow(GameDxgiToggle, 1); Grid.SetColumn(GameDxgiToggle, 0);
+            Grid.SetRow(GameDirectReactToggle, 1); Grid.SetColumn(GameDirectReactToggle, 1);
+
+            GameAdvCol2.Width = new GridLength(0);
+            Grid.SetRow(GameFpsSlider, 1); Grid.SetColumn(GameFpsSlider, 0); Grid.SetColumnSpan(GameFpsSlider, 2);
+
+            ComfortCol0a.Width = new GridLength(1, GridUnitType.Star);
+            ComfortCol1.Width = new GridLength(0);
+            Grid.SetRow(TransitionMsSlider, 1); Grid.SetColumn(TransitionMsSlider, 0);
+            ComfortCol0b.Width = new GridLength(1, GridUnitType.Star);
+            ComfortCol3.Width = new GridLength(0);
+            Grid.SetRow(MaxChangeSlider, 1); Grid.SetColumn(MaxChangeSlider, 0);
+
+            DiagExtraCol.Width = new GridLength(0);
+            Grid.SetRow(DiagSecondaryButtons, 1); Grid.SetColumn(DiagSecondaryButtons, 0);
+        }
+        else
+        {
+            AppearCol2.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(DensityCombo, 0); Grid.SetColumn(DensityCombo, 2);
+
+            GameCol1.Width = GridLength.Auto;
+            GameCol2.Width = GridLength.Auto;
+            Grid.SetColumnSpan(GamePolicyCombo, 1);
+            Grid.SetRow(GameDxgiToggle, 0); Grid.SetColumn(GameDxgiToggle, 1);
+            Grid.SetRow(GameDirectReactToggle, 0); Grid.SetColumn(GameDirectReactToggle, 2);
+
+            GameAdvCol2.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(GameFpsSlider, 0); Grid.SetColumn(GameFpsSlider, 2); Grid.SetColumnSpan(GameFpsSlider, 1);
+
+            ComfortCol0a.Width = GridLength.Auto;
+            ComfortCol1.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(TransitionMsSlider, 0); Grid.SetColumn(TransitionMsSlider, 1);
+            ComfortCol0b.Width = GridLength.Auto;
+            ComfortCol3.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(MaxChangeSlider, 0); Grid.SetColumn(MaxChangeSlider, 1);
+
+            DiagExtraCol.Width = GridLength.Auto;
+            Grid.SetRow(DiagSecondaryButtons, 0); Grid.SetColumn(DiagSecondaryButtons, 1);
+        }
     }
 
     private void LoadSettings()
@@ -35,6 +102,8 @@ public sealed partial class SettingsPage : Page
         GamePauseBleToggle.IsOn = s.GameMode.PauseBleDuringGames;
         GameFpsSlider.Value = s.GameMode.GameTargetFps;
         GameWhitelistBox.Text = string.Join(", ", s.GameMode.WhitelistedProcesses);
+        Cs2Toggle.IsOn = s.Integrations.Cs2TelemetryEnabled;
+        Cs2PortBox.Value = s.Integrations.Cs2TelemetryPort;
 
         EcoQosToggle.IsOn = s.EnableEcoQosWhenDisconnected;
         TrimMemToggle.IsOn = s.TrimMemoryInTray;
@@ -171,7 +240,33 @@ public sealed partial class SettingsPage : Page
         AppController.Current.Engine.NotifySettingsMutated();
     }
 
-    private void OnOpenIntegrationsClick(object s, RoutedEventArgs e) => AppController.Current.NavigateToSubPage(typeof(IntegrationsPage), "Integrations");
+    private void OnCs2Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        AppController.Current.Settings.Integrations.Cs2TelemetryEnabled = Cs2Toggle.IsOn;
+        AppController.Current.Engine.SaveSettings();
+        AppController.Current.Integrations.SyncListenersFromSettings();
+    }
+
+    private void OnCs2PortChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_suppress || double.IsNaN(args.NewValue)) return;
+        AppController.Current.Settings.Integrations.Cs2TelemetryPort = Math.Clamp((int)args.NewValue, 1024, 65535);
+        AppController.Current.Engine.SaveSettings();
+    }
+
+    private void OnExportCs2ConfigClick(object sender, RoutedEventArgs e)
+    {
+        string cfgText = AppController.Current.Integrations.ExportCs2GsiConfig();
+        string path = Path.Combine(SettingsStore.DataDirectory, "gamestate_integration_lumensync.cfg");
+        File.WriteAllText(path, cfgText);
+        SettingsInfoBar.Message = $"Exported CS2 GSI config to {path}. Copy into csgo/cfg/ to activate.";
+        SettingsInfoBar.Severity = InfoBarSeverity.Success;
+        SettingsInfoBar.IsOpen = true;
+    }
+
+    private void OnTestCs2CueClick(object sender, RoutedEventArgs e)
+        => AppController.Current.Engine.HandleGameEvent("cs2", "kill");
 
     private void OnClearHistoryClick(object s, RoutedEventArgs e)
     {

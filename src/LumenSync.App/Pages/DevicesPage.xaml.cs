@@ -16,12 +16,14 @@ public sealed partial class DevicesPage : Page
     private string? _editingDeviceId;
     private string? _pendingCalibrateDeviceId;
     private bool _suppress = true;
+    private bool _isCompact;
 
     public DevicesPage()
     {
         InitializeComponent();
         Loaded += (_, _) =>
         {
+            ApplyResponsiveLayout();
             RebuildDevicesList();
             LoadAlsUi();
             if (!string.IsNullOrEmpty(_pendingCalibrateDeviceId))
@@ -35,6 +37,99 @@ public sealed partial class DevicesPage : Page
                 CloseCalibrationView(restore: false);
             }
         };
+    }
+
+    private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 740;
+        if (compact != _isCompact)
+        {
+            _isCompact = compact;
+            ApplyResponsiveLayout();
+            RebuildDevicesList();
+        }
+    }
+
+    private void ApplyResponsiveLayout()
+    {
+        if (_isCompact)
+        {
+            MainHeaderActionCol.Width = new GridLength(0);
+            Grid.SetRow(MainHeaderActions, 1); Grid.SetColumn(MainHeaderActions, 0);
+            MainHeaderActions.HorizontalAlignment = HorizontalAlignment.Left;
+
+            AlsBtnCol.Width = new GridLength(0);
+            Grid.SetRow(AlsResumeBtn, 1); Grid.SetColumn(AlsResumeBtn, 0);
+
+            CalHeaderActionCol.Width = new GridLength(0);
+            Grid.SetRow(CalHeaderActions, 1); Grid.SetColumn(CalHeaderActions, 0);
+            CalHeaderActions.HorizontalAlignment = HorizontalAlignment.Left;
+
+            AutoDetectCol.Width = new GridLength(0);
+            Grid.SetRow(AutoDetectBtn, 1); Grid.SetColumn(AutoDetectBtn, 0);
+            AutoDetectBtn.HorizontalAlignment = HorizontalAlignment.Left;
+
+            UsbBasicCol2.Width = new GridLength(0);
+            UsbBasicCol3.Width = new GridLength(0);
+            Grid.SetRow(DirectionCombo, 1); Grid.SetColumn(DirectionCombo, 0);
+            Grid.SetRow(StartOffsetBox, 1); Grid.SetColumn(StartOffsetBox, 1);
+
+            StripTestBtnCol.Width = new GridLength(1, GridUnitType.Star);
+            StripTestSliderCol.Width = new GridLength(0);
+            Grid.SetRow(StepLedSlider, 1); Grid.SetColumn(StepLedSlider, 0);
+
+            ManualCol3.Width = new GridLength(0);
+            ManualCol4.Width = new GridLength(0);
+            Grid.SetRow(BottomLedsBox, 1); Grid.SetColumn(BottomLedsBox, 0);
+            Grid.SetRow(MonitorIdxBox, 1); Grid.SetColumn(MonitorIdxBox, 1);
+
+            BlePinOrderCol.Width = new GridLength(0);
+            Grid.SetRow(ChannelOrderCombo, 1); Grid.SetColumn(ChannelOrderCombo, 0);
+
+            BleMatCol2.Width = new GridLength(0);
+            BleMatCol3.Width = new GridLength(0);
+            Grid.SetRow(MatGainB, 1); Grid.SetColumn(MatGainB, 0);
+            Grid.SetRow(MatGamma, 1); Grid.SetColumn(MatGamma, 1);
+        }
+        else
+        {
+            MainHeaderActionCol.Width = GridLength.Auto;
+            Grid.SetRow(MainHeaderActions, 0); Grid.SetColumn(MainHeaderActions, 1);
+            MainHeaderActions.HorizontalAlignment = HorizontalAlignment.Right;
+
+            AlsBtnCol.Width = GridLength.Auto;
+            Grid.SetRow(AlsResumeBtn, 0); Grid.SetColumn(AlsResumeBtn, 2);
+
+            CalHeaderActionCol.Width = GridLength.Auto;
+            Grid.SetRow(CalHeaderActions, 0); Grid.SetColumn(CalHeaderActions, 1);
+            CalHeaderActions.HorizontalAlignment = HorizontalAlignment.Right;
+
+            AutoDetectCol.Width = GridLength.Auto;
+            Grid.SetRow(AutoDetectBtn, 0); Grid.SetColumn(AutoDetectBtn, 1);
+            AutoDetectBtn.HorizontalAlignment = HorizontalAlignment.Right;
+
+            UsbBasicCol2.Width = new GridLength(1, GridUnitType.Star);
+            UsbBasicCol3.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(DirectionCombo, 0); Grid.SetColumn(DirectionCombo, 2);
+            Grid.SetRow(StartOffsetBox, 0); Grid.SetColumn(StartOffsetBox, 3);
+
+            StripTestBtnCol.Width = GridLength.Auto;
+            StripTestSliderCol.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(StepLedSlider, 0); Grid.SetColumn(StepLedSlider, 1);
+
+            ManualCol3.Width = new GridLength(1, GridUnitType.Star);
+            ManualCol4.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(BottomLedsBox, 0); Grid.SetColumn(BottomLedsBox, 3);
+            Grid.SetRow(MonitorIdxBox, 0); Grid.SetColumn(MonitorIdxBox, 4);
+
+            BlePinOrderCol.Width = GridLength.Auto;
+            Grid.SetRow(ChannelOrderCombo, 0); Grid.SetColumn(ChannelOrderCombo, 1);
+
+            BleMatCol2.Width = new GridLength(1, GridUnitType.Star);
+            BleMatCol3.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(MatGainB, 0); Grid.SetColumn(MatGainB, 2);
+            Grid.SetRow(MatGamma, 0); Grid.SetColumn(MatGamma, 3);
+        }
     }
 
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
@@ -84,11 +179,9 @@ public sealed partial class DevicesPage : Page
             if (cfg is null) continue;
 
             var card = new Border { Style = (Style)Application.Current.Resources["SubtleSurfaceCardStyle"] };
-            var grid = new Grid { ColumnSpacing = 12 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var grid = new Grid { ColumnSpacing = 12, RowSpacing = 10 };
 
-            var left = new StackPanel { Spacing = 2 };
+            var left = new StackPanel { Spacing = 3 };
             var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             titleRow.Children.Add(new Ellipse
             {
@@ -98,7 +191,12 @@ public sealed partial class DevicesPage : Page
                     ? ColorHelper.FromArgb(255, 34, 197, 94)
                     : ColorHelper.FromArgb(255, 130, 140, 155))
             });
-            titleRow.Children.Add(new TextBlock { Text = snap.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = snap.Name,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
             left.Children.Add(titleRow);
 
             string spec = snap.Transport == DeviceTransport.RobobloqUsb
@@ -107,8 +205,12 @@ public sealed partial class DevicesPage : Page
             string grpText = snap.SyncGroupId is not null ? "Linked to Sync Group" : "Independent";
             string detail = $"{spec} · {snap.Status} · {grpText}";
             if (!string.IsNullOrWhiteSpace(snap.StatusMessage)) detail += $" · {snap.StatusMessage}";
-            left.Children.Add(new TextBlock { Text = detail, Style = (Style)Application.Current.Resources["MutedCaptionStyle"] });
-            Grid.SetColumn(left, 0);
+            left.Children.Add(new TextBlock
+            {
+                Text = detail,
+                TextWrapping = TextWrapping.Wrap,
+                Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
+            });
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
 
@@ -152,7 +254,21 @@ public sealed partial class DevicesPage : Page
             actions.Children.Add(grpBtn);
             actions.Children.Add(connBtn);
             actions.Children.Add(rmBtn);
-            Grid.SetColumn(actions, 1);
+
+            if (_isCompact)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(left, 0);
+                Grid.SetRow(actions, 1);
+            }
+            else
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(left, 0);
+                Grid.SetColumn(actions, 1);
+            }
 
             grid.Children.Add(left);
             grid.Children.Add(actions);

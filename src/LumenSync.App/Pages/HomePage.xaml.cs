@@ -14,6 +14,7 @@ namespace LumenSync.App.Pages;
 public sealed partial class HomePage : Page
 {
     private readonly Dictionary<string, Grid> _previewBarsByDevice = new();
+    private readonly Dictionary<string, (string LayoutKey, SolidColorBrush[] Brushes)> _previewBrushesByDevice = new();
     private bool _suppress = true;
     private bool _isCompactLayout;
 
@@ -35,6 +36,8 @@ public sealed partial class HomePage : Page
     {
         AppController.Current.Engine.StateChanged -= OnEngineStateChanged;
         AppController.Current.Engine.PreviewUpdated -= OnPreviewUpdated;
+        _previewBarsByDevice.Clear();
+        _previewBrushesByDevice.Clear();
     }
 
     private void OnEngineStateChanged() => DispatcherQueue.TryEnqueue(RefreshDashboard);
@@ -155,6 +158,7 @@ public sealed partial class HomePage : Page
         LightsCardsGrid.ColumnDefinitions.Clear();
         LightsCardsGrid.RowDefinitions.Clear();
         _previewBarsByDevice.Clear();
+        _previewBrushesByDevice.Clear();
 
         if (snaps.Count == 0)
         {
@@ -288,36 +292,61 @@ public sealed partial class HomePage : Page
         return card;
     }
 
-    private static void FillPreviewBar(Grid barGrid, LightDeviceSnapshot snap)
+    private void FillPreviewBar(Grid barGrid, LightDeviceSnapshot snap)
     {
-        barGrid.Children.Clear();
-        barGrid.ColumnDefinitions.Clear();
         var colors = snap.CurrentPreviewColors;
+        bool isBle = snap.Transport == DeviceTransport.ElkBledomBle;
+        int slots = isBle ? 1 : Math.Min(Math.Max(1, snap.LedCount), 28);
+        string layoutKey = isBle ? "BLE:1" : $"STRIP:{slots}";
 
-        if (snap.Transport == DeviceTransport.ElkBledomBle)
+        if (!_previewBrushesByDevice.TryGetValue(snap.Id, out var cached) || cached.LayoutKey != layoutKey)
+        {
+            barGrid.Children.Clear();
+            barGrid.ColumnDefinitions.Clear();
+
+            var brushes = new SolidColorBrush[slots];
+            if (isBle)
+            {
+                var brush = new SolidColorBrush(Color.FromArgb(255, 44, 48, 60));
+                brushes[0] = brush;
+                barGrid.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(3),
+                    Background = brush
+                });
+            }
+            else
+            {
+                for (int i = 0; i < slots; i++)
+                {
+                    barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    var brush = new SolidColorBrush(Color.FromArgb(255, 40, 44, 56));
+                    brushes[i] = brush;
+                    var cell = new Border
+                    {
+                        CornerRadius = new CornerRadius(1.5),
+                        Background = brush
+                    };
+                    Grid.SetColumn(cell, i);
+                    barGrid.Children.Add(cell);
+                }
+            }
+            cached = (layoutKey, brushes);
+            _previewBrushesByDevice[snap.Id] = cached;
+        }
+
+        if (isBle)
         {
             var c = colors.Length > 0 && snap.PowerOn ? colors[0] : new RgbColor(44, 48, 60);
-            barGrid.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(3),
-                Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
-            });
+            cached.Brushes[0].Color = Color.FromArgb(255, c.R, c.G, c.B);
             return;
         }
 
-        int slots = Math.Min(Math.Max(1, snap.LedCount), 28);
-        for (int i = 0; i < slots; i++)
+        for (int i = 0; i < cached.Brushes.Length; i++)
         {
-            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            int srcIdx = colors.Length > 0 ? Math.Min(i * colors.Length / slots, colors.Length - 1) : 0;
+            int srcIdx = colors.Length > 0 ? Math.Min(i * colors.Length / cached.Brushes.Length, colors.Length - 1) : 0;
             var c = (colors.Length > 0 && snap.PowerOn) ? colors[srcIdx] : new RgbColor(40, 44, 56);
-            var cell = new Border
-            {
-                CornerRadius = new CornerRadius(1.5),
-                Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
-            };
-            Grid.SetColumn(cell, i);
-            barGrid.Children.Add(cell);
+            cached.Brushes[i].Color = Color.FromArgb(255, c.R, c.G, c.B);
         }
     }
 

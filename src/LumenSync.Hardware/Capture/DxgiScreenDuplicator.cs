@@ -20,6 +20,7 @@ public sealed class DxgiScreenDuplicator : IDisposable
     private bool _failedPermanently;
 
     public bool IsInitialized => _duplication != IntPtr.Zero;
+    public bool HasAllocatedResources => _d3dDevice != IntPtr.Zero || _duplication != IntPtr.Zero || _stagingTex != IntPtr.Zero;
 
     public unsafe bool TryCaptureIntoGrid(int displayIndex, RgbColor[] destPixels, int gridW, int gridH)
     {
@@ -235,11 +236,16 @@ public sealed class DxgiScreenDuplicator : IDisposable
         release(ptr);
     }
 
-    public void Dispose()
+    public void ReleaseCaptureResources()
     {
         ReleaseDuplication();
         ReleaseCom(_d3dContext); _d3dContext = IntPtr.Zero;
         ReleaseCom(_d3dDevice); _d3dDevice = IntPtr.Zero;
+    }
+
+    public void Dispose()
+    {
+        ReleaseCaptureResources();
     }
 
     #region D3D11 / DXGI Constants & Structs

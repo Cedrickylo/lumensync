@@ -101,6 +101,7 @@ public sealed class IpcTrayUpdateDto
     public bool GameModeActive { get; set; }
     public LightingMode ActiveMode { get; set; }
     public string StatusHeader { get; set; } = string.Empty;
+    public bool QuickControlsEnabled { get; set; } = true;
 }
 
 public sealed class IpcPushSettingsRequest

@@ -118,6 +118,9 @@ public sealed partial class SettingsPage : Page
         StartupToggle.IsOn = s.StartWithWindows;
         StartMinToggle.IsOn = s.StartMinimizedToTray;
         RestoreStateToggle.IsOn = s.RestoreLastStateOnStartup;
+        QuickControlsEnabledToggle.IsOn = s.EnableQuickControls;
+        QuickWarmModeCombo.IsEnabled = s.EnableQuickControls;
+        SelectByTag(QuickWarmModeCombo, s.QuickControlsWarmMode.ToString());
         HistoryToggle.IsOn = s.RecordHistoryEnabled;
 
         SmoothTransitionsToggle.IsOn = s.Comfort.SmoothColorTransitions;
@@ -176,6 +179,27 @@ public sealed partial class SettingsPage : Page
         AppController.Current.Settings.EnableMicaBackdrop = MicaBackdropToggle.IsOn;
         AppController.Current.Engine.SaveSettings();
         AppController.Current.ApplyBackdropEverywhere();
+    }
+
+    private void OnQuickControlsEnabledToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        bool enabled = QuickControlsEnabledToggle.IsOn;
+        AppController.Current.Settings.EnableQuickControls = enabled;
+        QuickWarmModeCombo.IsEnabled = enabled;
+        AppController.Current.Engine.SaveSettings();
+        AppController.Current.ApplyQuickControlsPreference();
+    }
+
+    private void OnQuickWarmModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        if ((QuickWarmModeCombo.SelectedItem as ComboBoxItem)?.Tag is string tag && Enum.TryParse<QuickControlsWarmMode>(tag, out var mode))
+        {
+            AppController.Current.Settings.QuickControlsWarmMode = mode;
+            AppController.Current.Engine.SaveSettings();
+            AppController.Current.ApplyQuickControlsPreference();
+        }
     }
 
     private void OnGamePolicyChanged(object sender, SelectionChangedEventArgs e)

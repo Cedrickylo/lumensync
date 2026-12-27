@@ -25,8 +25,13 @@ public sealed class AppController : IAsyncDisposable
 {
     public static AppController Current { get; private set; } = null!;
 
+    public const int DefaultQuickWarmTtlSeconds = 180;
+
+    private static readonly UISettings s_uiSettings = new();
+
     private readonly RemoteEngineClient _remoteEngine;
     private readonly CancellationTokenSource _uiPipeCts = new();
+    private CancellationTokenSource? _warmIdleCts;
     private Task? _uiPipeTask;
 
     public AppSettings Settings => _remoteEngine.Settings;
@@ -49,9 +54,12 @@ public sealed class AppController : IAsyncDisposable
         Current = this;
         UiDispatcher = uiDispatcher;
         IconDirectory = Path.Combine(SettingsStore.DataDirectory, "icons");
-        ProceduralIconFactory.EnsureIconFiles(IconDirectory);
+        if (!File.Exists(Path.Combine(IconDirectory, "lumensync.ico")))
+        {
+            ProceduralIconFactory.EnsureIconFiles(IconDirectory);
+        }
 
-        _remoteEngine = new RemoteEngineClient();
+        _remoteEngine = Program.TakePrewarmedEngine() ?? new RemoteEngineClient();
         _remoteEngine.QuitSignalReceived += () =>
         {
             UiDispatcher.TryEnqueue(ExitUiProcessOnly);
@@ -71,19 +79,44 @@ public sealed class AppController : IAsyncDisposable
         return Settings.Devices.FirstOrDefault(d => d.Id == SelectedDeviceId) ?? Settings.Devices[0];
     }
 
-    public async Task InitializeAsync(bool startQuickOnly)
+    public async Task InitializeAsync(bool startQuickOnly, bool startQuickPrewarm = false)
     {
+        var initialTheme = Settings.Theme;
+        var initialAccent = Settings.Accent;
+
         ApplyAccentColorResources();
         _uiPipeTask = Task.Run(() => RunUiActivationServerAsync(_uiPipeCts.Token));
 
-        await _remoteEngine.StartAsync();
-        ApplyAccentColorResources();
+        await _remoteEngine.StartAsync(maxWaitMs: 80);
 
-        if (startQuickOnly)
+        // Only rebuild accent brushes a second time if live Engine settings differed from disk settings
+        if (Settings.Theme != initialTheme || Settings.Accent != initialAccent)
         {
-            ShowQuickControlsSync(anchorToTray: true);
+            ApplyAccentColorResources();
         }
-        else
+
+        if (startQuickPrewarm && _mainWindow is null && _quickWindow is null)
+        {
+            if (!ShouldKeepQuickControlsWarm())
+            {
+                ExitUiProcessOnly();
+                return;
+            }
+            EnsureHiddenQuickControlsSlotSync();
+            EnterWarmParkedState();
+        }
+        else if (startQuickOnly && _mainWindow is null)
+        {
+            if (!Settings.EnableQuickControls)
+            {
+                ShowMainWindowSync();
+            }
+            else
+            {
+                ShowQuickControlsSync(anchorToTray: true);
+            }
+        }
+        else if (_mainWindow is null)
         {
             ShowMainWindowSync();
         }
@@ -134,10 +167,16 @@ public sealed class AppController : IAsyncDisposable
                 ShowMainWindow();
                 break;
             case "ShowQuick":
-                ShowQuickControls(cmd.AnchorToTray);
+                if (!Settings.EnableQuickControls)
+                    ShowMainWindow();
+                else
+                    ShowQuickControls(cmd.AnchorToTray);
                 break;
             case "ToggleQuick":
-                ToggleQuickControls(cmd.AnchorToTray);
+                if (!Settings.EnableQuickControls)
+                    ShowMainWindow();
+                else
+                    ToggleQuickControls(cmd.AnchorToTray);
                 break;
             case "ApplyTheme":
                 ApplyThemeEverywhere();
@@ -169,7 +208,7 @@ public sealed class AppController : IAsyncDisposable
         UiDispatcher.TryEnqueue(() => _mainWindow?.PopInPageSubView());
     }
 
-    private void EnsureMainWindowCreatedSync(bool startMinimized = false)
+    private bool EnsureMainWindowCreatedSync(bool startMinimized = false)
     {
         if (_mainWindow is null)
         {
@@ -177,36 +216,74 @@ public sealed class AppController : IAsyncDisposable
             _mainWindow.Closed += OnMainWindowClosed;
             ApplyThemeToWindow(_mainWindow);
             ApplyBackdropToWindow(_mainWindow);
+            return true;
         }
+        return false;
     }
 
     private void ShowMainWindowSync()
     {
-        EnsureMainWindowCreatedSync(startMinimized: false);
+        WakeUiProcessPerformance();
+        bool created = EnsureMainWindowCreatedSync(startMinimized: false);
         IsMainWindowVisible = true;
-        _mainWindow!.RestoreAndBringToFront();
+        _mainWindow!.RestoreAndBringToFront(isInitialShow: created);
         Engine.SetMainWindowVisibility(true);
 
-        // Close Quick Controls AFTER MainWindow is active so WinUI 3 never exits during handoff
-        if (_quickWindow is not null)
+        // Dismiss Quick Controls AFTER MainWindow is active so WinUI 3 never exits during handoff
+        if (_quickWindow is { IsShown: true })
         {
             _quickWindow.DismissImmediate();
-            _quickWindow = null;
             Engine.SetQuickControlsVisibility(false);
         }
         _quickWindowLastDeactivatedMs = 0;
     }
 
+    public bool ShouldKeepQuickControlsWarm()
+        => !_isExiting && Settings.EnableQuickControls && Settings.QuickControlsWarmMode != QuickControlsWarmMode.ExitImmediately;
+
+    public void ApplyQuickControlsPreference()
+    {
+        UiDispatcher.TryEnqueue(() =>
+        {
+            if (ShouldKeepQuickControlsWarm()) return;
+
+            CancelWarmIdleTimer();
+            if (_quickWindow is { IsShown: false })
+            {
+                _quickWindow.ClosePermanently();
+            }
+        });
+    }
+
+    public void PrepareForMainWindowClosing()
+    {
+        if (_isExiting || !Settings.MinimizeToTrayOnClose) return;
+        if (!ShouldKeepQuickControlsWarm()) return;
+
+        // Keep a hidden QuickControlsWindow alive so WinUI 3 doesn't auto-exit when MainWindow closes
+        EnsureHiddenQuickControlsSlotSync();
+    }
+
+    public void OnQuickControlsParkedHidden()
+    {
+        Engine.SetQuickControlsVisibility(false);
+        if (_mainWindow is null && !_isExiting)
+        {
+            EnterWarmParkedState();
+        }
+    }
+
     public void NotifyQuickControlsDeactivatedDismiss()
     {
         _quickWindowLastDeactivatedMs = Environment.TickCount64;
+        NativeWin32TrayHost.NotifyTrayHostQuickControlsDeactivated();
     }
 
     public void ToggleQuickControls(bool anchorToTray = true)
     {
         UiDispatcher.TryEnqueue(() =>
         {
-            if (_quickWindow is not null)
+            if (_quickWindow is { IsShown: true })
             {
                 _quickWindow.DismissAnimated();
                 return;
@@ -227,26 +304,108 @@ public sealed class AppController : IAsyncDisposable
         UiDispatcher.TryEnqueue(() => ShowQuickControlsSync(anchorToTray));
     }
 
+    private void EnsureHiddenQuickControlsSlotSync()
+    {
+        if (_quickWindow is not null) return;
+
+        _quickWindow = new Windows.QuickControlsWindow();
+        _quickWindow.Closed += OnQuickWindowClosed;
+        ApplyThemeToWindow(_quickWindow);
+        ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: true);
+    }
+
+    private void OnQuickWindowClosed(object sender, WindowEventArgs args)
+    {
+        _quickWindow = null;
+        Engine.SetQuickControlsVisibility(false);
+        if (_mainWindow is null && !_isExiting)
+        {
+            ExitUiProcessOnly();
+        }
+    }
+
     private void ShowQuickControlsSync(bool anchorToTray)
     {
+        WakeUiProcessPerformance();
         _quickWindowLastDeactivatedMs = 0;
-        if (_quickWindow is null)
-        {
-            _quickWindow = new Windows.QuickControlsWindow();
-            _quickWindow.Closed += (_, _) =>
-            {
-                _quickWindow = null;
-                Engine.SetQuickControlsVisibility(false);
-                if (_mainWindow is null && !_isExiting)
-                {
-                    ExitUiProcessOnly();
-                }
-            };
-            ApplyThemeToWindow(_quickWindow);
-            ApplyBackdropToWindow(_quickWindow);
-        }
+        EnsureHiddenQuickControlsSlotSync();
         Engine.SetQuickControlsVisibility(true);
-        _quickWindow.ShowAtTrayPosition(anchorToTray);
+        _quickWindow!.ShowAtTrayPosition(anchorToTray);
+    }
+
+    private void WakeUiProcessPerformance()
+    {
+        CancelWarmIdleTimer();
+        PowerEfficiencyManager.SetEfficiencyMode(false);
+    }
+
+    private void CancelWarmIdleTimer()
+    {
+        var old = Interlocked.Exchange(ref _warmIdleCts, null);
+        if (old is not null)
+        {
+            try { old.Cancel(); } catch { }
+            old.Dispose();
+        }
+    }
+
+    private void EnterWarmParkedState()
+    {
+        if (_isExiting || _mainWindow is not null || _quickWindow is { IsShown: true })
+            return;
+
+        if (!ShouldKeepQuickControlsWarm())
+        {
+            ExitUiProcessOnly();
+            return;
+        }
+
+        CancelWarmIdleTimer();
+        var cts = new CancellationTokenSource();
+        _warmIdleCts = cts;
+        var token = cts.Token;
+        var mode = Settings.QuickControlsWarmMode;
+        bool shouldTrim = Settings.TrimMemoryInTray;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Allow close/hide animations and MainWindow disposal to settle before trimming
+                await Task.Delay(1200, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || _isExiting) return;
+
+                // Enter Windows Efficiency Mode (EcoQoS) at NORMAL priority so tray wakeup stays instant
+                PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: false);
+                if (shouldTrim)
+                {
+                    PowerEfficiencyManager.TrimWorkingSet(compactLoh: true);
+                }
+
+                if (mode == QuickControlsWarmMode.AlwaysWarm)
+                {
+                    return;
+                }
+
+                // IdleTtl: stay warm for fast repeat opens, then exit UI cleanly -> 0 MB UI RAM / 0 GPU
+                await Task.Delay(TimeSpan.FromSeconds(DefaultQuickWarmTtlSeconds), token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || _isExiting) return;
+
+                UiDispatcher.TryEnqueue(() =>
+                {
+                    if (!token.IsCancellationRequested
+                        && !_isExiting
+                        && _mainWindow is null
+                        && _quickWindow is not { IsShown: true }
+                        && (!Settings.EnableQuickControls || Settings.QuickControlsWarmMode != QuickControlsWarmMode.AlwaysWarm))
+                    {
+                        ExitUiProcessOnly();
+                    }
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
     }
 
     public void NavigateToDeviceControl(string deviceId)
@@ -278,7 +437,7 @@ public sealed class AppController : IAsyncDisposable
         UiDispatcher.TryEnqueue(() =>
         {
             if (_mainWindow is not null) ApplyBackdropToWindow(_mainWindow, _mainWindow.IsMinimizedToTaskbar);
-            if (_quickWindow is not null) ApplyBackdropToWindow(_quickWindow);
+            if (_quickWindow is not null) ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: !_quickWindow.IsShown);
         });
     }
 
@@ -325,14 +484,13 @@ public sealed class AppController : IAsyncDisposable
             if (_quickWindow is not null)
             {
                 ApplyThemeToWindow(_quickWindow, forceVisualRefresh: true);
-                ApplyBackdropToWindow(_quickWindow);
+                ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: !_quickWindow.IsShown);
             }
         });
     }
 
     public void ApplyAccentColorResources()
     {
-        var uiSettings = new UISettings();
         Color baseColor = Settings.Accent switch
         {
             AccentColorPreference.Violet => Color.FromArgb(255, 139, 92, 246),
@@ -340,7 +498,7 @@ public sealed class AppController : IAsyncDisposable
             AccentColorPreference.Green => Color.FromArgb(255, 34, 197, 94),
             AccentColorPreference.Rose => Color.FromArgb(255, 244, 63, 94),
             AccentColorPreference.Amber => Color.FromArgb(255, 245, 158, 11),
-            _ => uiSettings.GetColorValue(UIColorType.Accent)
+            _ => s_uiSettings.GetColorValue(UIColorType.Accent)
         };
 
         Color light1 = Lighten(baseColor, 0.16);
@@ -442,13 +600,14 @@ public sealed class AppController : IAsyncDisposable
     {
         if (_isExiting) return;
         _isExiting = true;
+        CancelWarmIdleTimer();
 
         _ = Task.Run(async () =>
         {
             try { await DisposeAsync().ConfigureAwait(false); } catch { }
             UiDispatcher.TryEnqueue(() =>
             {
-                try { _quickWindow?.DismissImmediate(); } catch { }
+                try { _quickWindow?.ClosePermanently(); } catch { }
                 try { _mainWindow?.ForceClose(); } catch { }
                 Application.Current.Exit();
             });
@@ -460,6 +619,7 @@ public sealed class AppController : IAsyncDisposable
     {
         if (_isExiting) return;
         _isExiting = true;
+        CancelWarmIdleTimer();
 
         try
         {
@@ -470,7 +630,7 @@ public sealed class AppController : IAsyncDisposable
         await DisposeAsync().ConfigureAwait(false);
         UiDispatcher.TryEnqueue(() =>
         {
-            try { _quickWindow?.DismissImmediate(); } catch { }
+            try { _quickWindow?.ClosePermanently(); } catch { }
             try { _mainWindow?.ForceClose(); } catch { }
             Application.Current.Exit();
         });
@@ -491,11 +651,20 @@ public sealed class AppController : IAsyncDisposable
 
         if (Settings.MinimizeToTrayOnClose)
         {
-            // Exit the isolated WinUI 3 UI process cleanly when no windows remain -> 0 MB RAM / 0% GPU in tray!
-            if (_quickWindow is null)
+            if (_quickWindow is { IsShown: true })
             {
-                ExitUiProcessOnly();
+                return;
             }
+
+            if (ShouldKeepQuickControlsWarm() && _quickWindow is not null)
+            {
+                // Keep Quick Controls warm & trimmed in EcoQoS (exits after IdleTtl unless AlwaysWarm)
+                EnterWarmParkedState();
+                return;
+            }
+
+            // Exit the isolated WinUI 3 UI process cleanly when no windows remain -> 0 MB RAM / 0% GPU in tray!
+            ExitUiProcessOnly();
             return;
         }
 
@@ -504,6 +673,7 @@ public sealed class AppController : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        CancelWarmIdleTimer();
         _uiPipeCts.Cancel();
         if (_uiPipeTask is not null)
         {

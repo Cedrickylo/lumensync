@@ -26,12 +26,18 @@ public sealed partial class QuickControlsWindow : Window
     private readonly IntPtr _hwnd;
     private string _selectedTargetId = AllDevicesTag;
     private string _lastComboSig = string.Empty;
+    private string _lastFavoritesSig = string.Empty;
     private string _miniBarLayoutKey = string.Empty;
     private SolidColorBrush[] _miniBarBrushes = Array.Empty<SolidColorBrush>();
     private double _lastRasterScale = 1.0;
     private bool _xamlRootSubscribed;
+    private bool _engineSubscribed;
     private bool _suppressEvents = true;
-    private bool _isClosing;
+    private bool _isAnimatingClose;
+    private bool _isDisposed;
+    private int _showGeneration;
+
+    public bool IsShown { get; private set; }
 
     public QuickControlsWindow()
     {
@@ -69,11 +75,14 @@ public sealed partial class QuickControlsWindow : Window
         TouchAndPadInputHelper.AttachSmoothWheelSlider(MasterBrightnessSlider, stepPerDetent: 5.0);
         TouchAndPadInputHelper.AttachTouchSwipeDownDismiss(QuickHeaderGrid, QuickRootGrid, DismissAnimated);
 
-        AppController.Current.Engine.StateChanged += OnEngineChanged;
-        AppController.Current.Engine.PreviewUpdated += OnPreviewUpdated;
+        // Start hidden so warm preloads / warm cache slots never flash or steal focus
+        try { _appWindow.Hide(); } catch { }
+
         Closed += (_, _) =>
         {
-            _isClosing = true;
+            _isDisposed = true;
+            IsShown = false;
+            _isAnimatingClose = false;
             Activated -= OnWindowActivated;
             QuickRootGrid.Loaded -= OnRootLoaded;
             if (_xamlRootSubscribed && QuickRootGrid.XamlRoot is not null)
@@ -81,15 +90,29 @@ public sealed partial class QuickControlsWindow : Window
                 QuickRootGrid.XamlRoot.Changed -= OnXamlRootChanged;
                 _xamlRootSubscribed = false;
             }
-            AppController.Current.Engine.StateChanged -= OnEngineChanged;
-            AppController.Current.Engine.PreviewUpdated -= OnPreviewUpdated;
+            SetEngineSubscriptions(false);
             _miniBarLayoutKey = string.Empty;
+            _lastFavoritesSig = string.Empty;
             _miniBarBrushes = Array.Empty<SolidColorBrush>();
             MiniLedBar.Children.Clear();
             FavoritesGrid.Children.Clear();
         };
+    }
 
-        RefreshUi();
+    private void SetEngineSubscriptions(bool subscribe)
+    {
+        if (subscribe == _engineSubscribed) return;
+        _engineSubscribed = subscribe;
+        if (subscribe)
+        {
+            AppController.Current.Engine.StateChanged += OnEngineChanged;
+            AppController.Current.Engine.PreviewUpdated += OnPreviewUpdated;
+        }
+        else
+        {
+            AppController.Current.Engine.StateChanged -= OnEngineChanged;
+            AppController.Current.Engine.PreviewUpdated -= OnPreviewUpdated;
+        }
     }
 
     private void OnRootLoaded(object sender, RoutedEventArgs e)
@@ -104,7 +127,7 @@ public sealed partial class QuickControlsWindow : Window
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
     {
-        if (_isClosing) return;
+        if (!IsShown || _isDisposed) return;
         double newScale = sender.RasterizationScale;
         if (Math.Abs(newScale - _lastRasterScale) > 0.01)
         {
@@ -115,6 +138,23 @@ public sealed partial class QuickControlsWindow : Window
 
     public void ShowAtTrayPosition(bool anchorToTray)
     {
+        if (_isDisposed) return;
+
+        _showGeneration++;
+        _isAnimatingClose = false;
+        IsShown = true;
+
+        PageTransitionHelper.ResetVisualState(QuickRootGrid);
+        bool pinned = AppController.Current.Settings.QuickControlsAlwaysOnTop;
+        KeepOnTopCheck.IsChecked = pinned;
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.IsAlwaysOnTop = pinned;
+        }
+
+        AppController.Current.ApplyThemeToWindow(this);
+        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false);
+        SetEngineSubscriptions(true);
         RefreshUi();
         PositionRelativeToTray(anchorToTray, preserveCurrentMonitor: false);
         _appWindow.Show();
@@ -201,26 +241,70 @@ public sealed partial class QuickControlsWindow : Window
 
     public void DismissAnimated()
     {
-        if (_isClosing) return;
-        _isClosing = true;
+        if (!IsShown || _isAnimatingClose || _isDisposed) return;
+        _isAnimatingClose = true;
+        int gen = _showGeneration;
+        bool keepWarm = AppController.Current.ShouldKeepQuickControlsWarm();
+
         PageTransitionHelper.AnimateWindowClose(QuickRootGrid, isFlyout: true, () =>
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                try { Close(); } catch { }
+                if (gen != _showGeneration || _isDisposed) return;
+                if (keepWarm && AppController.Current.ShouldKeepQuickControlsWarm())
+                {
+                    ParkHidden();
+                }
+                else
+                {
+                    ClosePermanently();
+                }
             });
         });
     }
 
+    /// <summary>Hides Quick Controls into the warm cache with 0% CPU and zero Mica/DWM backdrop usage.</summary>
+    public void ParkHidden()
+    {
+        if (_isDisposed) return;
+        _showGeneration++;
+        IsShown = false;
+        _isAnimatingClose = false;
+        SetEngineSubscriptions(false);
+        SystemBackdrop = null;
+        try { _appWindow.Hide(); } catch { }
+        PageTransitionHelper.ResetVisualState(QuickRootGrid);
+        AppController.Current.OnQuickControlsParkedHidden();
+    }
+
     public void DismissImmediate()
     {
-        if (_isClosing) return;
-        _isClosing = true;
+        if (_isDisposed) return;
+        if (AppController.Current.ShouldKeepQuickControlsWarm())
+        {
+            ParkHidden();
+        }
+        else
+        {
+            ClosePermanently();
+        }
+    }
+
+    public void ClosePermanently()
+    {
+        if (_isDisposed) return;
+        _showGeneration++;
+        _isDisposed = true;
+        IsShown = false;
+        _isAnimatingClose = false;
+        SetEngineSubscriptions(false);
         try { Close(); } catch { }
     }
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
+        if (!IsShown || _isAnimatingClose || _isDisposed) return;
+
         // Do not auto-dismiss while the device dropdown popup is open or when Keep on top is checked
         if (args.WindowActivationState == WindowActivationState.Deactivated
             && KeepOnTopCheck.IsChecked != true
@@ -233,16 +317,16 @@ public sealed partial class QuickControlsWindow : Window
 
     private void OnEngineChanged()
     {
-        if (_isClosing) return;
-        DispatcherQueue.TryEnqueue(() => { if (!_isClosing) RefreshUi(); });
+        if (!IsShown || _isDisposed) return;
+        DispatcherQueue.TryEnqueue(() => { if (IsShown && !_isDisposed) RefreshUi(); });
     }
 
     private void OnPreviewUpdated(IReadOnlyList<LightDeviceSnapshot> snaps)
     {
-        if (_isClosing) return;
+        if (!IsShown || _isDisposed) return;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_isClosing) return;
+            if (!IsShown || _isDisposed) return;
             var snap = ResolvePreviewSnapshot(snaps);
             RenderMiniBar(snap);
         });
@@ -348,48 +432,53 @@ public sealed partial class QuickControlsWindow : Window
                     ? $"{conn} connected{(engine.IsGameModeActive ? " · Game" : "")}"
                     : (engine.IsEcoQosActive ? "Offline · Sleeping" : "Offline"));
 
-            // Rebuild uncut 2-column Favorites grid
-            FavoritesGrid.Children.Clear();
-            FavoritesGrid.ColumnDefinitions.Clear();
-            FavoritesGrid.RowDefinitions.Clear();
-
+            // Rebuild uncut 2-column Favorites grid only when favorites or target device actually changed
             var favs = engine.Settings.Scenes.Where(s => s.IsFavorite).OrderBy(s => s.SortOrder).Take(ScenePreset.MaxFavoriteScenes).ToList();
-            if (favs.Count == 0)
+            string favSig = $"{_selectedTargetId}|{string.Join("|", favs.Select(f => $"{f.Id}:{f.Name}:{f.PreviewHex}"))}";
+            if (favSig != _lastFavoritesSig)
             {
-                FavoritesGrid.Children.Add(new TextBlock
-                {
-                    Text = "Add favorites in Scenes & Palettes.",
-                    Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
-                });
-            }
-            else
-            {
-                FavoritesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                FavoritesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                int rows = (favs.Count + 1) / 2;
-                for (int r = 0; r < rows; r++) FavoritesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                _lastFavoritesSig = favSig;
+                FavoritesGrid.Children.Clear();
+                FavoritesGrid.ColumnDefinitions.Clear();
+                FavoritesGrid.RowDefinitions.Clear();
 
-                for (int i = 0; i < favs.Count; i++)
+                if (favs.Count == 0)
                 {
-                    var sc = favs[i];
-                    RgbColor.TryParseHex(sc.PreviewHex, out var c);
-                    var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    sp.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B)) });
-                    sp.Children.Add(new TextBlock { Text = sc.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
-
-                    var btn = new Button
+                    FavoritesGrid.Children.Add(new TextBlock
                     {
-                        Content = sp,
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
-                        HorizontalContentAlignment = HorizontalAlignment.Left,
-                        MinHeight = 38,
-                        Padding = new Thickness(10, 8, 10, 8)
-                    };
-                    string? targetDev = _selectedTargetId == AllDevicesTag ? null : _selectedTargetId;
-                    btn.Click += (_, _) => _ = engine.ApplySceneAsync(sc.Id, targetDev);
-                    Grid.SetRow(btn, i / 2);
-                    Grid.SetColumn(btn, i % 2);
-                    FavoritesGrid.Children.Add(btn);
+                        Text = "Add favorites in Scenes & Palettes.",
+                        Style = (Style)Application.Current.Resources["MutedCaptionStyle"]
+                    });
+                }
+                else
+                {
+                    FavoritesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    FavoritesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    int rows = (favs.Count + 1) / 2;
+                    for (int r = 0; r < rows; r++) FavoritesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                    for (int i = 0; i < favs.Count; i++)
+                    {
+                        var sc = favs[i];
+                        RgbColor.TryParseHex(sc.PreviewHex, out var c);
+                        var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                        sp.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B)) });
+                        sp.Children.Add(new TextBlock { Text = sc.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
+
+                        var btn = new Button
+                        {
+                            Content = sp,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            HorizontalContentAlignment = HorizontalAlignment.Left,
+                            MinHeight = 38,
+                            Padding = new Thickness(10, 8, 10, 8)
+                        };
+                        string? targetDev = _selectedTargetId == AllDevicesTag ? null : _selectedTargetId;
+                        btn.Click += (_, _) => _ = engine.ApplySceneAsync(sc.Id, targetDev);
+                        Grid.SetRow(btn, i / 2);
+                        Grid.SetColumn(btn, i % 2);
+                        FavoritesGrid.Children.Add(btn);
+                    }
                 }
             }
 

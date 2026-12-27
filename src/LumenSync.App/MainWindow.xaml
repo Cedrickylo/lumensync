@@ -5,7 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="LumenSync">
 
-    <Grid x:Name="RootGrid" SizeChanged="OnRootSizeChanged">
+    <Grid x:Name="RootGrid" SizeChanged="OnRootSizeChanged" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="OnShortcutNav1" />
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="OnShortcutNav2" />

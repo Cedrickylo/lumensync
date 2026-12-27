@@ -120,7 +120,12 @@ public sealed partial class MainWindow : Window
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_forceImmediateClose || !PageTransitionHelper.AnimationsEnabled)
+        if (_forceImmediateClose)
+            return;
+
+        AppController.Current.PrepareForMainWindowClosing();
+
+        if (!PageTransitionHelper.AnimationsEnabled)
             return;
 
         if (_isAnimatingClose)
@@ -184,22 +189,31 @@ public sealed partial class MainWindow : Window
         SystemBackdrop = null;
     }
 
-    public void RestoreAndBringToFront()
+    public void RestoreAndBringToFront(bool isInitialShow = false)
     {
         _isHiddenInTray = false;
         IsMinimizedToTaskbar = false;
-        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false);
+        if (!isInitialShow)
+        {
+            AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false);
+        }
         _appWindow.Show();
         Activate();
         PageTransitionHelper.AnimateWindowOpen(RootGrid, isFlyout: false);
-        RebuildSidebarItemsIfChanged(force: false);
-        if (ContentFrame.Content is null)
+        if (!isInitialShow)
         {
-            SelectSidebarByTag(_currentNavTag);
-            NavigateToTag(_currentNavTag, forceNavigate: true);
+            RebuildSidebarItemsIfChanged(force: false);
+            if (ContentFrame.Content is null)
+            {
+                SelectSidebarByTag(_currentNavTag);
+                NavigateToTag(_currentNavTag, forceNavigate: true);
+            }
         }
         UpdateHeaderPaddingForNavDisplayMode();
-        RefreshHeaderAndFooter();
+        if (!isInitialShow)
+        {
+            RefreshHeaderAndFooter();
+        }
     }
 
     public void ForceClose()

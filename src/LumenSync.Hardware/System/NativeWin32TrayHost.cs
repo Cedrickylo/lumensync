@@ -13,6 +13,7 @@ public sealed class TrayMenuContext
     public bool GameModeActive { get; init; }
     public LightingMode ActiveMode { get; init; }
     public IReadOnlyList<ScenePreset> Scenes { get; init; } = Array.Empty<ScenePreset>();
+    public bool QuickControlsEnabled { get; init; } = true;
 }
 
 /// <summary>
@@ -26,6 +27,7 @@ public sealed class NativeWin32TrayHost : IDisposable
     private const int WM_APP_SET_HOOKS = 0x8003;
     private const int WM_APP_SYNC_HOTKEYS = 0x8004;
     private const int WM_APP_REFRESH_THEME = 0x8005;
+    public const int WM_APP_QUICK_DEACTIVATED = 0x8006;
     public const string TrayWindowTitle = "LumenSync Tray Host";
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int WM_TIMECHANGE = 0x001E;
@@ -34,6 +36,7 @@ public sealed class NativeWin32TrayHost : IDisposable
     private const int WM_WTSSESSION_CHANGE = 0x02B1;
     private const int WM_HOTKEY = 0x0312;
     private const int WM_TIMER = 0x0113;
+    private const int WM_LBUTTONDOWN = 0x0201;
     private const int WM_LBUTTONDBLCLK = 0x0203;
     private const int WM_LBUTTONUP = 0x0202;
     private const int WM_RBUTTONUP = 0x0205;
@@ -97,6 +100,10 @@ public sealed class NativeWin32TrayHost : IDisposable
     private bool _iconAdded;
     private bool _pendingSingleClick;
     private bool _suppressNextLButtonUp;
+    private bool _suppressClickForQuickDismiss;
+    private long _lastLButtonDownMs;
+    private long _lastQuickDeactivatedMs;
+    private volatile bool _quickControlsEnabled = true;
     private bool _disposed;
 
     public Func<TrayMenuContext>? MenuContextProvider { get; set; }
@@ -142,6 +149,8 @@ public sealed class NativeWin32TrayHost : IDisposable
         _appHooksRequested = enable;
         PostMessageW(_hwnd, WM_APP_SET_HOOKS, enable ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero);
     }
+
+    public void SetQuickControlsEnabled(bool enabled) => _quickControlsEnabled = enabled;
 
     public IntPtr WindowHandle => _hwnd;
 
@@ -312,7 +321,10 @@ public sealed class NativeWin32TrayHost : IDisposable
             AppendMenuW(hMenu, MF_SEPARATOR, UIntPtr.Zero, null);
             AppendMenuW(hMenu, MF_STRING, (UIntPtr)CMD_OPEN, "Open LumenSync");
             SetMenuDefaultItem(hMenu, CMD_OPEN, false);
-            AppendMenuW(hMenu, MF_STRING, (UIntPtr)CMD_QUICK_CONTROLS, "Quick Controls");
+            if (ctx.QuickControlsEnabled)
+            {
+                AppendMenuW(hMenu, MF_STRING, (UIntPtr)CMD_QUICK_CONTROLS, "Quick Controls");
+            }
             AppendMenuW(hMenu, MF_SEPARATOR, UIntPtr.Zero, null);
 
             string powerLabel = ctx.AnyLightOn ? "Turn All Lights Off" : "Turn All Lights On";
@@ -389,30 +401,64 @@ public sealed class NativeWin32TrayHost : IDisposable
         if (msg == WM_APP_TRAY)
         {
             int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
-            if (mouseMsg == WM_LBUTTONUP)
+            if (mouseMsg == WM_LBUTTONDOWN)
             {
+                long now = Environment.TickCount64;
+                _lastLButtonDownMs = now;
+                _suppressClickForQuickDismiss = _quickControlsEnabled && _lastQuickDeactivatedMs != 0 && (now - _lastQuickDeactivatedMs) < 350;
+            }
+            else if (mouseMsg == WM_LBUTTONUP)
+            {
+                long now = Environment.TickCount64;
+                _lastLButtonDownMs = 0;
+
                 if (_suppressNextLButtonUp)
                 {
                     // Consume trailing LBUTTONUP from a double-click so Quick Controls never opens on double-tap
                     _suppressNextLButtonUp = false;
+                    _suppressClickForQuickDismiss = false;
                     return IntPtr.Zero;
                 }
 
-                // Coalesce briefly so a fast double-tap opens MainWindow without flashing Quick Controls,
-                // while a single click cleanly toggles Quick Controls open/closed.
-                uint delayMs = Math.Clamp((uint)(GetDoubleClickTime() * 0.50), 170u, 250u);
+                if (!_quickControlsEnabled)
+                {
+                    _suppressClickForQuickDismiss = false;
+                    _lastQuickDeactivatedMs = 0;
+                    OpenRequested?.Invoke();
+                    return IntPtr.Zero;
+                }
+
+                if ((_suppressClickForQuickDismiss && (now - _lastQuickDeactivatedMs) < 2500)
+                    || (_lastQuickDeactivatedMs != 0 && (now - _lastQuickDeactivatedMs) < 350))
+                {
+                    // This tray click just deactivated/dismissed Quick Controls — keep it closed instead of re-opening
+                    _suppressClickForQuickDismiss = false;
+                    _lastQuickDeactivatedMs = 0;
+                    return IntPtr.Zero;
+                }
+                _suppressClickForQuickDismiss = false;
+
+                // Coalesce briefly so normal mouse/touchpad double-taps open MainWindow without flashing Quick Controls,
+                // while keeping single-click Quick Controls responsive.
+                uint delayMs = Math.Clamp((uint)(GetDoubleClickTime() * 0.42), 180u, 220u);
                 _pendingSingleClick = true;
                 SetTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK, delayMs, IntPtr.Zero);
             }
             else if (mouseMsg == WM_LBUTTONDBLCLK)
             {
+                _lastLButtonDownMs = 0;
+                _suppressClickForQuickDismiss = false;
+                _lastQuickDeactivatedMs = 0;
                 if (_pendingSingleClick)
                 {
                     KillTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK);
                     _pendingSingleClick = false;
                 }
                 _suppressNextLButtonUp = true;
-                OpenRequested?.Invoke();
+                if (_quickControlsEnabled)
+                {
+                    OpenRequested?.Invoke();
+                }
             }
             else if (mouseMsg == WM_RBUTTONUP || mouseMsg == WM_CONTEXTMENU)
             {
@@ -421,11 +467,36 @@ public sealed class NativeWin32TrayHost : IDisposable
             return IntPtr.Zero;
         }
 
+        if (msg == WM_APP_QUICK_DEACTIVATED)
+        {
+            long now = Environment.TickCount64;
+            _lastQuickDeactivatedMs = now;
+            if (_lastLButtonDownMs != 0 && (now - _lastLButtonDownMs) < 350)
+            {
+                _suppressClickForQuickDismiss = true;
+            }
+            if (_pendingSingleClick)
+            {
+                KillTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK);
+                _pendingSingleClick = false;
+                _suppressClickForQuickDismiss = false;
+                _lastQuickDeactivatedMs = 0;
+            }
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_TIMER && (nuint)wParam == TIMER_TRAY_SINGLE_CLICK)
         {
             KillTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK);
             _pendingSingleClick = false;
-            QuickControlsToggleRequested?.Invoke();
+            if (_quickControlsEnabled)
+            {
+                QuickControlsToggleRequested?.Invoke();
+            }
+            else
+            {
+                OpenRequested?.Invoke();
+            }
             return IntPtr.Zero;
         }
 
@@ -738,6 +809,15 @@ public sealed class NativeWin32TrayHost : IDisposable
             return true;
         }
         return false;
+    }
+
+    public static void NotifyTrayHostQuickControlsDeactivated()
+    {
+        IntPtr existing = FindWindowW(null, TrayWindowTitle);
+        if (existing != IntPtr.Zero)
+        {
+            PostMessageW(existing, WM_APP_QUICK_DEACTIVATED, IntPtr.Zero, IntPtr.Zero);
+        }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]

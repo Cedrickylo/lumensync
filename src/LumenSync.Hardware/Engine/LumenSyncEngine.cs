@@ -90,7 +90,7 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
     private bool _isDisplayOff;
     private bool _isMainWindowVisible;
     private bool _isQuickControlsVisible;
-    private bool IsAnyUiVisible => _isMainWindowVisible || _isQuickControlsVisible;
+    public bool IsAnyUiVisible => _isMainWindowVisible || _isQuickControlsVisible;
     private bool _autoGameDetected;
     private string? _detectedGameProc;
     private bool _alsManualOverride;
@@ -287,7 +287,8 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                 EcoQosActive = IsEcoQosActive,
                 GameModeActive = IsGameModeActive,
                 ActiveMode = snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected)?.Mode ?? LightingMode.Off,
-                StatusHeader = header
+                StatusHeader = header,
+                QuickControlsEnabled = Settings.EnableQuickControls
             };
         }
     }
@@ -320,6 +321,8 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
             RequestBackgroundMemoryTrim();
         }
     }
+
+    public void RefreshPowerEfficiencyState() => EvaluatePowerAndLoopState();
 
     public void RequestBackgroundMemoryTrim()
     {

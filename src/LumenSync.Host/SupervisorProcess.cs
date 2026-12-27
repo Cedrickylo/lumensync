@@ -50,13 +50,16 @@ internal static partial class SupervisorProcess
         string iconDir = Path.Combine(SettingsStore.DataDirectory, "icons");
 
         // Load initial theme/scenes cheaply so the tray menu & hotkeys work immediately even while Engine boots
+        bool prewarmQuickOnBoot = false;
         try
         {
             var initialSettings = SettingsStore.LoadOrCreate();
+            prewarmQuickOnBoot = initialSettings.EnableQuickControls && initialSettings.QuickControlsWarmMode == QuickControlsWarmMode.AlwaysWarm;
             lock (s_trayCacheLock)
             {
                 s_cachedTray.Theme = initialSettings.Theme;
                 s_cachedTray.Scenes = initialSettings.Scenes.ToList();
+                s_cachedTray.QuickControlsEnabled = initialSettings.EnableQuickControls;
             }
         }
         catch { }
@@ -67,6 +70,7 @@ internal static partial class SupervisorProcess
 
         lock (s_trayCacheLock)
         {
+            tray.SetQuickControlsEnabled(s_cachedTray.QuickControlsEnabled);
             tray.RefreshNativeMenuTheme(s_cachedTray.Theme);
             tray.SyncGlobalHotkeys(s_cachedTray.Scenes);
             s_lastHotkeySig = BuildHotkeySignature(s_cachedTray.Scenes);
@@ -82,6 +86,32 @@ internal static partial class SupervisorProcess
 
         using var cts = new CancellationTokenSource();
         Task superviseTask = Task.Run(() => SuperviseEngineLoopAsync(cts.Token), cts.Token);
+
+        // If user explicitly opted into AlwaysWarm, prewarm hidden Quick Controls after a 4s logon settle delay
+        if (prewarmQuickOnBoot)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(4000, cts.Token).ConfigureAwait(false);
+                    if (!s_quitting && !cts.Token.IsCancellationRequested && !IsUiProcessRunning())
+                    {
+                        string uiExe = Path.Combine(AppContext.BaseDirectory, "LumenSync.exe");
+                        if (File.Exists(uiExe))
+                        {
+                            Process.Start(new ProcessStartInfo
+                            {
+                                FileName = uiExe,
+                                Arguments = "--quick-prewarm",
+                                UseShellExecute = false
+                            });
+                        }
+                    }
+                }
+                catch { }
+            }, cts.Token);
+        }
 
         // Pure Win32 message loop (0% CPU when idle, sleeps in kernel GetMessageW!)
         while (GetMessageW(out MSG msg, IntPtr.Zero, 0, 0) > 0)
@@ -112,14 +142,25 @@ internal static partial class SupervisorProcess
                     EcoQosActive = s_cachedTray.EcoQosActive,
                     GameModeActive = s_cachedTray.GameModeActive,
                     ActiveMode = s_cachedTray.ActiveMode,
-                    Scenes = s_cachedTray.Scenes
+                    Scenes = s_cachedTray.Scenes,
+                    QuickControlsEnabled = s_cachedTray.QuickControlsEnabled
                 };
             }
         };
 
         tray.OpenRequested += () => _ = ActivateOrLaunchUiAsync("ShowMain");
-        tray.QuickControlsRequested += () => _ = ActivateOrLaunchUiAsync("ShowQuick", anchorToTray: true);
-        tray.QuickControlsToggleRequested += () => _ = ActivateOrLaunchUiAsync("ToggleQuick", anchorToTray: true);
+        tray.QuickControlsRequested += () =>
+        {
+            bool quickEnabled;
+            lock (s_trayCacheLock) quickEnabled = s_cachedTray.QuickControlsEnabled;
+            _ = ActivateOrLaunchUiAsync(quickEnabled ? "ShowQuick" : "ShowMain", anchorToTray: true);
+        };
+        tray.QuickControlsToggleRequested += () =>
+        {
+            bool quickEnabled;
+            lock (s_trayCacheLock) quickEnabled = s_cachedTray.QuickControlsEnabled;
+            _ = ActivateOrLaunchUiAsync(quickEnabled ? "ToggleQuick" : "ShowMain", anchorToTray: true);
+        };
         tray.ScanDevicesRequested += () =>
         {
             _ = SendEngineFireAndForgetAsync("RefreshUsb", JsonSerializer.Serialize(new IpcBoolValue { Value = false }, LumenSyncCompactJsonContext.Default.IpcBoolValue));
@@ -367,6 +408,7 @@ internal static partial class SupervisorProcess
 
         try
         {
+            tray.SetQuickControlsEnabled(dto.QuickControlsEnabled);
             tray.SetAppEventMonitoringEnabled(dto.AppEventMonitoringEnabled);
             tray.UpdateVisualState(dto.State, dto.Tooltip);
             if (themeChanged)
@@ -421,13 +463,34 @@ internal static partial class SupervisorProcess
 
     private static async Task ActivateOrLaunchUiAsync(string action, bool anchorToTray = true)
     {
-        // Fast path: if WinUI 3 UI process is already running, wake it via IPC pipe (<10ms!)
-        if (await TrySendUiPipeCommandAsync(new IpcUiActivationCommand { Action = action, AnchorToTray = anchorToTray }).ConfigureAwait(false))
+        // Wake Engine out of EcoQoS/IDLE priority immediately in parallel so UI IPC handshake is instant (<1ms)
+        _ = SendEngineFireAndForgetAsync("WakeUi", null);
+
+        var cmd = new IpcUiActivationCommand { Action = action, AnchorToTray = anchorToTray };
+
+        // Fast mutex check (~0.02ms) avoids a dead 120ms Named Pipe timeout on every cold launch!
+        if (IsUiProcessRunning())
         {
-            return;
+            if (await TrySendUiPipeCommandAsync(cmd, timeoutMs: 60).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            // UI process may be mid-startup (mutex held, pipe not listening yet): retry briefly while alive
+            for (int attempt = 0; attempt < 12 && IsUiProcessRunning(); attempt++)
+            {
+                await Task.Delay(40).ConfigureAwait(false);
+                if (await TrySendUiPipeCommandAsync(cmd, timeoutMs: 60).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+
+            // If UI is still alive after retries, do not spawn a duplicate process
+            if (IsUiProcessRunning()) return;
         }
 
-        // Cold path: launch on-demand WinUI 3 UI process (LumenSync.exe)
+        // Cold path: launch on-demand WinUI 3 UI process (LumenSync.exe) immediately
         try
         {
             string uiExe = Path.Combine(AppContext.BaseDirectory, "LumenSync.exe");
@@ -447,12 +510,26 @@ internal static partial class SupervisorProcess
         }
     }
 
-    private static async Task<bool> TrySendUiPipeCommandAsync(IpcUiActivationCommand cmd)
+    private static bool IsUiProcessRunning()
+    {
+        try
+        {
+            if (Mutex.TryOpenExisting(IpcEndpoints.UiMutexName, out var existing))
+            {
+                existing.Dispose();
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static async Task<bool> TrySendUiPipeCommandAsync(IpcUiActivationCommand cmd, int timeoutMs = 120)
     {
         try
         {
             using var pipe = new NamedPipeClientStream(".", IpcEndpoints.UiPipeName, PipeDirection.Out, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            await pipe.ConnectAsync(120).ConfigureAwait(false);
+            await pipe.ConnectAsync(timeoutMs).ConfigureAwait(false);
             using var lockObj = new SemaphoreSlim(1, 1);
             var env = new IpcEnvelope
             {

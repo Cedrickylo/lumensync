@@ -163,7 +163,9 @@ public static class SettingsStore
         target.TrimMemoryInTray = source.TrimMemoryInTray;
         target.BatterySaverFpsCap = source.BatterySaverFpsCap;
         target.RecordHistoryEnabled = source.RecordHistoryEnabled;
+        target.EnableQuickControls = source.EnableQuickControls;
         target.QuickControlsAlwaysOnTop = source.QuickControlsAlwaysOnTop;
+        target.QuickControlsWarmMode = source.QuickControlsWarmMode;
 
         target.GameMode = source.GameMode;
         target.Comfort = source.Comfort;

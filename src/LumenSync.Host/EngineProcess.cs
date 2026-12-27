@@ -41,6 +41,7 @@ internal static class EngineProcess
     private static int _trayBroadcastQueued;
     private static int _watchedSupervisorPid;
     private static CancellationTokenSource? _supervisorWatchCts;
+    private static CancellationTokenSource? _wakeUiFallbackCts;
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -92,6 +93,9 @@ internal static class EngineProcess
         _isQuitting = true;
         _supervisorWatchCts?.Cancel();
         _supervisorWatchCts?.Dispose();
+        var oldWake = Interlocked.Exchange(ref _wakeUiFallbackCts, null);
+        try { oldWake?.Cancel(); } catch { }
+        oldWake?.Dispose();
 
         foreach (var kv in _clients)
         {
@@ -101,6 +105,32 @@ internal static class EngineProcess
 
         try { await acceptTask.WaitAsync(TimeSpan.FromMilliseconds(400)).ConfigureAwait(false); } catch { }
         return 0;
+    }
+
+    private static void ScheduleWakeUiEcoQosFallback(LumenSyncEngine engine, CancellationToken shutdownCt)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt);
+        var prev = Interlocked.Exchange(ref _wakeUiFallbackCts, cts);
+        if (prev is not null)
+        {
+            try { prev.Cancel(); } catch { }
+            prev.Dispose();
+        }
+
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(3000, token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested && !_isQuitting && !engine.IsAnyUiVisible)
+                {
+                    engine.RefreshPowerEfficiencyState();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
     }
 
     private static void WatchSupervisorPid(int pid, CancellationToken shutdownCt)
@@ -255,6 +285,13 @@ internal static class EngineProcess
                     payloadJson = JsonSerializer.Serialize(new IpcIntValue { Value = Environment.ProcessId }, LumenSyncCompactJsonContext.Default.IpcIntValue);
                     break;
 
+                case "WakeUi":
+                    // Immediately leave EcoQoS + IDLE priority so incoming UI RegisterClient completes at full speed,
+                    // with a 3s fallback re-evaluation so a failed/cancelled UI launch never strands Engine out of EcoQoS.
+                    PowerEfficiencyManager.SetEfficiencyMode(false);
+                    ScheduleWakeUiEcoQosFallback(engine, ct);
+                    break;
+
                 case "RegisterClient":
                     {
                         var reg = Deserialize<IpcRegisterClientRequest>(req.PayloadJson, LumenSyncCompactJsonContext.Default.IpcRegisterClientRequest);
@@ -274,6 +311,8 @@ internal static class EngineProcess
                         }
                         else
                         {
+                            PowerEfficiencyManager.SetEfficiencyMode(false);
+                            ScheduleWakeUiEcoQosFallback(engine, ct);
                             payloadJson = JsonSerializer.Serialize(engine.BuildStateSnapshotDto(), LumenSyncCompactJsonContext.Default.IpcEngineStateDto);
                         }
                         break;

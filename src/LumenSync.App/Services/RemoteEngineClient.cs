@@ -101,13 +101,21 @@ public sealed class RemoteEngineClient : ILumenSyncEngine
         Settings = SettingsStore.LoadOrCreate();
     }
 
-    public async Task StartAsync()
+    public void BeginConnect()
     {
         if (_connectionLoopTask is not null) return;
         _connectionLoopTask = Task.Run(() => ConnectionLoopAsync(_disposeCts.Token));
+    }
 
-        // Wait briefly for the initial engine state sync (capped at 2.5s so UI always paints smoothly)
-        await Task.WhenAny(_initialConnectTcs.Task, Task.Delay(2500)).ConfigureAwait(false);
+    public Task StartAsync() => StartAsync(maxWaitMs: 80);
+
+    public async Task StartAsync(int maxWaitMs)
+    {
+        BeginConnect();
+        if (_initialConnectTcs.Task.IsCompleted) return;
+
+        // Wait only briefly for initial live state sync (if prewarmed in Program.Main this is already done -> 0ms!)
+        await Task.WhenAny(_initialConnectTcs.Task, Task.Delay(Math.Max(0, maxWaitMs))).ConfigureAwait(false);
     }
 
     private async Task ConnectionLoopAsync(CancellationToken ct)

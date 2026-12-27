@@ -88,6 +88,16 @@ public enum UiDensityPreference
     Compact = 1
 }
 
+public enum QuickControlsWarmMode
+{
+    /// <summary>Keep Quick Controls hidden and memory-trimmed for 3 minutes after use, then exit UI (0 MB idle).</summary>
+    IdleTtl = 0,
+    /// <summary>Keep Quick Controls hidden and memory-trimmed in RAM for instant tray opening.</summary>
+    AlwaysWarm = 1,
+    /// <summary>Exit the UI process immediately on dismiss for 0 MB UI RAM right away.</summary>
+    ExitImmediately = 2
+}
+
 public enum GameModeActivationPolicy
 {
     AutoFullscreenAndManual = 0,
@@ -321,7 +331,9 @@ public sealed class AppSettings
     public bool TrimMemoryInTray { get; set; } = true;
     public bool BatterySaverFpsCap { get; set; } = true;
     public bool RecordHistoryEnabled { get; set; } = false;
+    public bool EnableQuickControls { get; set; } = true;
     public bool QuickControlsAlwaysOnTop { get; set; } = true;
+    public QuickControlsWarmMode QuickControlsWarmMode { get; set; } = QuickControlsWarmMode.IdleTtl;
 
     public GameModeSettings GameMode { get; set; } = new();
     public ComfortSettings Comfort { get; set; } = new();

@@ -156,6 +156,29 @@
                             <ToggleSwitch x:Name="RestoreStateToggle" Grid.Row="2" Grid.Column="0" Header="Restore last state on open" Toggled="OnSettingToggled" />
                         </Grid>
 
+                        <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" Margin="0,2" />
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="Quick Controls UI" Style="{StaticResource BodyTextBlockStyle}" />
+                                <TextBlock Text="Turn off to keep Quick Controls unloaded and save RAM. Clicking the tray icon will open the main app instead (you can still open Quick Controls manually from inside the app)."
+                                           Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="QuickControlsEnabledToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0"
+                                          OnContent="On" OffContent="Off" Toggled="OnQuickControlsEnabledToggled" />
+                        </Grid>
+                        <Grid ColumnSpacing="20">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <ComboBox x:Name="QuickWarmModeCombo" Grid.Column="0" Header="Quick Controls memory mode" HorizontalAlignment="Stretch" SelectionChanged="OnQuickWarmModeChanged">
+                                <ComboBoxItem Content="Keep warm for 3 min (Recommended)" Tag="IdleTtl" />
+                                <ComboBoxItem Content="Always keep warm (Instant)" Tag="AlwaysWarm" />
+                                <ComboBoxItem Content="Free memory immediately (0 MB)" Tag="ExitImmediately" />
+                            </ComboBox>
+                        </Grid>
+
                         <Expander Header="Advanced power &amp; sleep lifecycle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                             <Grid ColumnSpacing="24" RowSpacing="12">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime;
 using System.Text.Json;
+using LumenSync.App.Services;
 using LumenSync.Core.Engine;
 using LumenSync.Core.Ipc;
 
@@ -16,14 +18,20 @@ namespace LumenSync.App;
 public static class Program
 {
     private static Mutex? s_uiSingleInstanceMutex;
+    private static RemoteEngineClient? s_prewarmedEngine;
 
     internal static bool LaunchQuickControlsOnly { get; private set; }
+    internal static bool LaunchQuickControlsPrewarm { get; private set; }
+
+    internal static RemoteEngineClient? TakePrewarmedEngine()
+        => Interlocked.Exchange(ref s_prewarmedEngine, null);
 
     [STAThread]
     private static void Main(string[] args)
     {
         bool startMinimized = args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         bool startQuick = args.Any(a => a.Equals("--quick", StringComparison.OrdinalIgnoreCase));
+        bool startQuickPrewarm = args.Any(a => a.Equals("--quick-prewarm", StringComparison.OrdinalIgnoreCase));
 
         // Always ensure the fault-isolated Tray Supervisor + Headless Engine processes are running
         EnsureSupervisorProcessRunning();
@@ -37,6 +45,9 @@ public static class Program
         s_uiSingleInstanceMutex = new Mutex(true, IpcEndpoints.UiMutexName, out bool isNewUiInstance);
         if (!isNewUiInstance)
         {
+            // Prewarm request is a no-op if a UI process is already running
+            if (startQuickPrewarm) return;
+
             // Activate the already-running UI process cleanly via Named Pipe
             string action = startQuick ? "ToggleQuick" : "ShowMain";
             TrySignalExistingUi(action);
@@ -44,6 +55,21 @@ public static class Program
         }
 
         LaunchQuickControlsOnly = startQuick;
+        LaunchQuickControlsPrewarm = startQuickPrewarm;
+
+        // Enable .NET Multicore JIT (parallel background JIT on startup; 0 MB idle RAM when closed)
+        try
+        {
+            Directory.CreateDirectory(SettingsStore.DataDirectory);
+            ProfileOptimization.SetProfileRoot(SettingsStore.DataDirectory);
+            ProfileOptimization.StartProfile((startQuick || startQuickPrewarm) ? "ui-quick.jitprofile" : "ui-main.jitprofile");
+        }
+        catch { }
+
+        // Load settings & connect to Engine IPC in parallel while WinUI 3 bootstraps (~250-400ms overlap)
+        var prewarmed = new RemoteEngineClient();
+        prewarmed.BeginConnect();
+        s_prewarmedEngine = prewarmed;
 
         try
         {

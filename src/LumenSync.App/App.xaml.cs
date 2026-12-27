@@ -23,14 +23,14 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _controller = new AppController(DispatcherQueue.GetForCurrentThread());
-        _ = RunStartupSafeAsync(Program.LaunchQuickControlsOnly);
+        _ = RunStartupSafeAsync(Program.LaunchQuickControlsOnly, Program.LaunchQuickControlsPrewarm);
     }
 
-    private async Task RunStartupSafeAsync(bool startQuickOnly)
+    private async Task RunStartupSafeAsync(bool startQuickOnly, bool startQuickPrewarm)
     {
         try
         {
-            await _controller!.InitializeAsync(startQuickOnly);
+            await _controller!.InitializeAsync(startQuickOnly, startQuickPrewarm);
         }
         catch (Exception ex)
         {

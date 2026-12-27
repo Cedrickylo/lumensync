@@ -159,13 +159,43 @@ public sealed class MultiProcessAndResourceTests
         }
 
         var target = new AppSettings { Theme = AppThemePreference.Dark };
-        var source = new AppSettings { Theme = AppThemePreference.Light, EnableMicaBackdrop = false };
+        var source = new AppSettings
+        {
+            Theme = AppThemePreference.Light,
+            EnableMicaBackdrop = false,
+            EnableQuickControls = false,
+            QuickControlsWarmMode = QuickControlsWarmMode.AlwaysWarm
+        };
         source.Devices.Add(new LightDeviceConfig { Id = "dev-1", Name = "Monitor" });
+
+        Assert.True(target.EnableQuickControls);
+        Assert.Equal(QuickControlsWarmMode.IdleTtl, target.QuickControlsWarmMode);
 
         SettingsStore.CopySettingsInPlace(target, source);
         Assert.Equal(AppThemePreference.Light, target.Theme);
         Assert.False(target.EnableMicaBackdrop);
+        Assert.False(target.EnableQuickControls);
+        Assert.Equal(QuickControlsWarmMode.AlwaysWarm, target.QuickControlsWarmMode);
         Assert.Single(target.Devices);
         Assert.Equal("dev-1", target.Devices[0].Id);
+
+        // Verify source-generated JSON round-trip for EnableQuickControls and QuickControlsWarmMode
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(target, LumenSyncJsonContext.Default.AppSettings);
+        var roundTripped = JsonSerializer.Deserialize(json, LumenSyncJsonContext.Default.AppSettings);
+        Assert.NotNull(roundTripped);
+        Assert.False(roundTripped!.EnableQuickControls);
+        Assert.Equal(QuickControlsWarmMode.AlwaysWarm, roundTripped.QuickControlsWarmMode);
+
+        // Verify legacy JSON without enableQuickControls defaults to true
+        var legacy = JsonSerializer.Deserialize("{\"theme\":\"Dark\"}", LumenSyncJsonContext.Default.AppSettings);
+        Assert.NotNull(legacy);
+        Assert.True(legacy!.EnableQuickControls);
+
+        // Verify compact IPC DTO round-trip for tray QuickControlsEnabled flag
+        var trayDto = new IpcTrayUpdateDto { QuickControlsEnabled = false, StatusHeader = "LumenSync · Offline" };
+        byte[] trayJson = JsonSerializer.SerializeToUtf8Bytes(trayDto, LumenSyncCompactJsonContext.Default.IpcTrayUpdateDto);
+        var decodedTray = JsonSerializer.Deserialize(trayJson, LumenSyncCompactJsonContext.Default.IpcTrayUpdateDto);
+        Assert.NotNull(decodedTray);
+        Assert.False(decodedTray!.QuickControlsEnabled);
     }
 }

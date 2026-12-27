@@ -94,6 +94,7 @@ public sealed partial class SettingsPage : Page
         SelectByTag(ThemeCombo, s.Theme.ToString());
         SelectByTag(AccentCombo, s.Accent.ToString());
         SelectByTag(DensityCombo, s.Density.ToString());
+        MicaBackdropToggle.IsOn = s.EnableMicaBackdrop;
 
         SelectByTag(GamePolicyCombo, s.GameMode.ActivationPolicy.ToString());
         GameDxgiToggle.IsOn = s.GameMode.PreferDxgiCapture;
@@ -130,7 +131,7 @@ public sealed partial class SettingsPage : Page
         MaxChangeSlider.Value = s.Comfort.MaxChangePerSecond;
         MaxChangeValText.Text = $"{(int)s.Comfort.MaxChangePerSecond} RGB/s";
 
-        EcoStatusBadge.Text = PowerEfficiencyManager.IsEcoQosActive
+        EcoStatusBadge.Text = AppController.Current.Engine.IsEcoQosActive
             ? "Status: Efficiency Mode Active (EcoQoS)"
             : "Status: Standard Performance";
 
@@ -167,6 +168,14 @@ public sealed partial class SettingsPage : Page
             AppController.Current.Settings.Density = d;
             AppController.Current.Engine.SaveSettings();
         }
+    }
+
+    private void OnMicaBackdropToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppress) return;
+        AppController.Current.Settings.EnableMicaBackdrop = MicaBackdropToggle.IsOn;
+        AppController.Current.Engine.SaveSettings();
+        AppController.Current.ApplyBackdropEverywhere();
     }
 
     private void OnGamePolicyChanged(object sender, SelectionChangedEventArgs e)
@@ -230,9 +239,18 @@ public sealed partial class SettingsPage : Page
         s.StartMinimizedToTray = StartMinToggle.IsOn;
         AppController.Current.Engine.SaveSettings();
 
-        string? exe = Environment.ProcessPath;
-        if (!string.IsNullOrWhiteSpace(exe))
-            PowerEfficiencyManager.SetStartWithWindows(s.StartWithWindows, exe, s.StartMinimizedToTray);
+        // When starting minimized to tray, launch the lightweight headless Supervisor directly
+        // so Windows startup NEVER loads WinUI 3 / XAML / GPU!
+        string hostExe = Path.Combine(AppContext.BaseDirectory, "LumenSync.Host.exe");
+        string? uiExe = Environment.ProcessPath;
+        if (s.StartMinimizedToTray && File.Exists(hostExe))
+        {
+            PowerEfficiencyManager.SetStartWithWindows(s.StartWithWindows, hostExe, startMinimized: false);
+        }
+        else if (!string.IsNullOrWhiteSpace(uiExe))
+        {
+            PowerEfficiencyManager.SetStartWithWindows(s.StartWithWindows, uiExe, s.StartMinimizedToTray);
+        }
     }
 
     private void OnComfortSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -254,8 +272,7 @@ public sealed partial class SettingsPage : Page
     {
         if (_suppress) return;
         AppController.Current.Settings.Integrations.Cs2TelemetryEnabled = Cs2Toggle.IsOn;
-        AppController.Current.Engine.SaveSettings();
-        AppController.Current.Integrations.SyncListenersFromSettings();
+        AppController.Current.Engine.SyncIntegrationsFromSettings();
     }
 
     private void OnCs2PortChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -267,7 +284,7 @@ public sealed partial class SettingsPage : Page
 
     private void OnExportCs2ConfigClick(object sender, RoutedEventArgs e)
     {
-        string cfgText = AppController.Current.Integrations.ExportCs2GsiConfig();
+        string cfgText = AppController.Current.Engine.ExportCs2GsiConfig();
         string path = Path.Combine(SettingsStore.DataDirectory, "gamestate_integration_lumensync.cfg");
         File.WriteAllText(path, cfgText);
         SettingsInfoBar.Message = $"Exported CS2 GSI config to {path}. Copy into csgo/cfg/ to activate.";
@@ -291,7 +308,7 @@ public sealed partial class SettingsPage : Page
         string json = SettingsStore.BuildPrivacyScrubbedDiagnostics(
             AppController.Current.Settings,
             AppController.Current.Engine.GetDeviceSnapshots(),
-            PowerEfficiencyManager.IsEcoQosActive);
+            AppController.Current.Engine.IsEcoQosActive);
         string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         string dir = Directory.Exists(downloads) ? downloads : SettingsStore.DataDirectory;
         string path = Path.Combine(dir, $"lumensync-report-{DateTime.Now:yyyyMMdd-HHmm}.json");

@@ -102,7 +102,7 @@ public sealed partial class HomePage : Page
                 ? "No lights connected"
                 : $"{connected} light{(connected > 1 ? "s" : "")} connected{(engine.AnyLightOn ? " · Active" : " · Standby")}";
 
-            EcoPillText.Text = PowerEfficiencyManager.IsEcoQosActive
+            EcoPillText.Text = engine.IsEcoQosActive
                 ? "Efficiency Mode: Active"
                 : "Efficiency Mode: Standby";
 

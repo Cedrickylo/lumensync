@@ -448,7 +448,7 @@ public sealed class ProtocolAndEngineTests
     [Fact]
     public void NewSettingsFields_RoundTripThroughSourceGeneratedJson()
     {
-        var settings = new AppSettings();
+        var settings = new AppSettings { EnableMicaBackdrop = false };
         settings.Devices.Add(new LightDeviceConfig
         {
             Id = "usb-1",
@@ -475,12 +475,134 @@ public sealed class ProtocolAndEngineTests
         string json = System.Text.Json.JsonSerializer.Serialize(settings, LumenSyncJsonContext.Default.AppSettings);
         var loaded = System.Text.Json.JsonSerializer.Deserialize(json, LumenSyncJsonContext.Default.AppSettings);
         Assert.NotNull(loaded);
-        var dev = Assert.Single(loaded!.Devices);
+        Assert.False(loaded!.EnableMicaBackdrop);
+        var dev = Assert.Single(loaded.Devices);
         Assert.Equal(-85, dev.GroupSyncOffsetMs);
         Assert.Equal(LightingMode.DualZone, dev.Mode);
         Assert.Equal(MusicColorSource.BuiltInEffect, dev.Tuning.Music.ColorSource);
         Assert.Equal(BuiltInEffectKind.CyberPulse, dev.Tuning.Music.ReactiveEffect);
         Assert.Equal(30, dev.Tuning.Nightlight.SleepFadeMinutes);
         Assert.Equal(5600, dev.Tuning.ReadingLight.Kelvin);
+    }
+
+    [Fact]
+    public void AudioFftAnalyzer_DecaysToSettledSilentAndWakesOnSignal()
+    {
+        var analyzer = new AudioFftAnalyzer();
+        Assert.True(analyzer.IsSettledSilent);
+
+        var settings = new MusicModeSettings { Gain = 1.6, NoiseGate = 0.02, Release = 0.5 };
+        var samples = new float[AudioFftAnalyzer.FftSize];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            samples[i] = (float)(0.5 * Math.Sin(2.0 * Math.PI * 120.0 * i / 48000.0));
+        }
+
+        // Active signal wakes analyzer out of settled-silent state
+        var active = analyzer.Analyze(samples, 48000, settings);
+        Assert.False(analyzer.IsSettledSilent);
+        Assert.True(active.RmsLevel > 0.1);
+
+        // Silence decay steps converge cleanly to IsSettledSilent == true with zeroed output
+        AudioAnalysisFrame silent = default;
+        for (int i = 0; i < 40; i++)
+        {
+            silent = analyzer.AnalyzeSilent(settings);
+        }
+        Assert.True(analyzer.IsSettledSilent);
+        Assert.Equal(0.0, silent.RmsLevel);
+        Assert.Equal(0.0, silent.BeatIntensity);
+        Assert.All(silent.SpectrumBands, b => Assert.Equal(0.0, b));
+
+        // Zeroed float buffer also follows the fast silent path without waking
+        Array.Clear(samples);
+        var zeroFrame = analyzer.Analyze(samples, 48000, settings);
+        Assert.True(analyzer.IsSettledSilent);
+        Assert.Equal(0.0, zeroFrame.RmsLevel);
+
+        // Time-animated-in-silence classification
+        Assert.False(AudioFftAnalyzer.IsTimeAnimatedWhenSilent(new MusicModeSettings { Style = MusicVisualStyle.Spectrum, ColorSource = MusicColorSource.CustomColors }));
+        Assert.True(AudioFftAnalyzer.IsTimeAnimatedWhenSilent(new MusicModeSettings { Style = MusicVisualStyle.Wave, ColorSource = MusicColorSource.CustomColors }));
+        Assert.True(AudioFftAnalyzer.IsTimeAnimatedWhenSilent(new MusicModeSettings { Style = MusicVisualStyle.Spectrum, ColorSource = MusicColorSource.BuiltInEffect }));
+    }
+
+    [Fact]
+    public void SchedulePlanner_ComputesExactNextWeekdayOccurrenceWithoutPolling()
+    {
+        // 2026-12-28 is a Monday
+        var mondayMorning = new DateTime(2026, 12, 28, 9, 30, 0);
+        var rules = new List<ScheduleRule>
+        {
+            new() { Enabled = true, Days = WeekdayMask.Weekdays, Hour = 20, Minute = 0, SceneId = "evening" },
+            new() { Enabled = true, Days = WeekdayMask.Weekend, Hour = 10, Minute = 15, SceneId = "weekend" },
+            new() { Enabled = false, Days = WeekdayMask.Everyday, Hour = 9, Minute = 31, SceneId = "disabled" }
+        };
+
+        var next = SchedulePlanner.GetNextScheduleTrigger(rules, mondayMorning);
+        Assert.Equal(new DateTime(2026, 12, 28, 20, 0, 0), next);
+
+        // After Friday 20:00 has passed, next trigger should jump straight to Saturday 10:15
+        var fridayLate = new DateTime(2027, 1, 1, 21, 0, 0); // Friday
+        var nextAfterFri = SchedulePlanner.GetNextScheduleTrigger(rules, fridayLate);
+        Assert.Equal(new DateTime(2027, 1, 2, 10, 15, 0), nextAfterFri);
+
+        // Same-minute dedup prevents double-firing in the same minute and schedules next occurrence
+        var atTrigger = new DateTime(2026, 12, 28, 20, 0, 10);
+        var afterAlreadyFired = SchedulePlanner.GetNextScheduleTrigger(rules, atTrigger, lastTriggeredMinute: new DateTime(2026, 12, 28, 20, 0, 1));
+        Assert.Equal(new DateTime(2026, 12, 29, 20, 0, 0), afterAlreadyFired);
+
+        // Due rules match exact weekday + hour + minute
+        var due = SchedulePlanner.GetDueRules(rules, new DateTime(2026, 12, 28, 20, 0, 5));
+        Assert.Single(due);
+        Assert.Equal("evening", due[0].SceneId);
+
+        // Disabled or WeekdayMask.None returns null
+        Assert.Null(SchedulePlanner.GetNextScheduleTrigger(new[] { new ScheduleRule { Enabled = true, Days = WeekdayMask.None } }, mondayMorning));
+    }
+
+    [Fact]
+    public void SchedulePlanner_ComputesNextQuietHoursBoundaryAndCombinedWake()
+    {
+        var quiet = new QuietHoursConfig { Enabled = true, StartHour = 23, StartMinute = 0, EndHour = 7, EndMinute = 30 };
+
+        // At 21:00 -> next transition is 23:00 today
+        Assert.Equal(
+            new DateTime(2026, 12, 28, 23, 0, 0),
+            SchedulePlanner.GetNextQuietHoursTransition(quiet, new DateTime(2026, 12, 28, 21, 0, 0)));
+
+        // At 23:15 -> next transition is 07:30 next morning
+        Assert.Equal(
+            new DateTime(2026, 12, 29, 7, 30, 0),
+            SchedulePlanner.GetNextQuietHoursTransition(quiet, new DateTime(2026, 12, 28, 23, 15, 0)));
+
+        // Combined wake picks earliest between schedule (22:00) and quiet hours (23:00)
+        var rules = new List<ScheduleRule>
+        {
+            new() { Enabled = true, Days = WeekdayMask.Everyday, Hour = 22, Minute = 0, SceneId = "night" }
+        };
+        Assert.Equal(
+            new DateTime(2026, 12, 28, 22, 0, 0),
+            SchedulePlanner.GetNextWakeTime(rules, quiet, new DateTime(2026, 12, 28, 21, 0, 0)));
+    }
+
+    [Fact]
+    public void RgbColor_ScaleSaturation_MatchesHsvRoundTripWithinOneLsb()
+    {
+        double[] factors = { 0.0, 0.5, 1.0, 1.25, 1.75, 3.0 };
+        for (int r = 0; r <= 255; r += 51)
+        for (int g = 0; g <= 255; g += 51)
+        for (int b = 0; b <= 255; b += 51)
+        {
+            var c = new RgbColor((byte)r, (byte)g, (byte)b);
+            var (h, s, v) = c.ToHsv();
+            foreach (double k in factors)
+            {
+                var expected = RgbColor.FromHsv(h, Math.Clamp(s * k, 0.0, 1.0), v);
+                var actual = c.ScaleSaturation(k);
+                Assert.True(
+                    expected.MaxChannelDelta(actual) <= 1,
+                    $"Mismatch for {c} at k={k}: expected {expected}, actual {actual}");
+            }
+        }
     }
 }

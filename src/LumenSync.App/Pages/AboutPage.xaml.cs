@@ -77,7 +77,7 @@ public sealed partial class AboutPage : Page
     private void OnExportDiagnosticsClick(object sender, RoutedEventArgs e)
     {
         var eng = AppController.Current.Engine;
-        string json = SettingsStore.BuildPrivacyScrubbedDiagnostics(eng.Settings, eng.GetDeviceSnapshots(), PowerEfficiencyManager.IsEcoQosActive);
+        string json = SettingsStore.BuildPrivacyScrubbedDiagnostics(eng.Settings, eng.GetDeviceSnapshots(), eng.IsEcoQosActive);
         string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         string dir = Directory.Exists(downloads) ? downloads : SettingsStore.DataDirectory;
         string path = Path.Combine(dir, $"lumensync-report-{DateTime.Now:yyyyMMdd-HHmm}.json");

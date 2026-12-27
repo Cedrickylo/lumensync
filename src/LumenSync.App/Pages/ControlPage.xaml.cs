@@ -292,8 +292,8 @@ public sealed partial class ControlPage : Page
             if (!RgbColor.TryParseHex(hex, out var c)) continue;
             var btn = new Button
             {
-                Width = 34,
-                Height = 28,
+                Width = 38,
+                Height = 36,
                 Padding = new Thickness(0),
                 CornerRadius = new CornerRadius(6),
                 Background = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B))
@@ -795,7 +795,7 @@ public sealed partial class ControlPage : Page
         }
         foreach (var sc in favs)
         {
-            var btn = new Button { Padding = new Thickness(10, 6, 12, 6), CornerRadius = new CornerRadius(6) };
+            var btn = new Button { MinHeight = 38, Padding = new Thickness(12, 8, 14, 8), CornerRadius = new CornerRadius(6) };
             RgbColor.TryParseHex(sc.PreviewHex, out var c);
             var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             sp.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B)) });

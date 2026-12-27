@@ -44,9 +44,9 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 
-; Clean upgrades when LumenSync is already running in tray
+; Clean upgrades when LumenSync UI or background Host processes are running in tray
 CloseApplications=force
-CloseApplicationsFilter=LumenSync.exe
+CloseApplicationsFilter=LumenSync.exe,LumenSync.Host.exe
 RestartApplications=no
 
 [Languages]
@@ -72,8 +72,8 @@ Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"; Comment: "LumenSync Unified Lighting Studio"; Tasks: desktopicon
 
 [Registry]
-; Matches the exact HKCU Run entry managed by LumenSync Settings
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+; Launches the ultra-lightweight headless Supervisor directly on Windows startup (0 WinUI/GPU overhead!)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\LumenSync.Host.exe"" --supervisor"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
@@ -83,8 +83,9 @@ procedure StopRunningLumenSync();
 var
   ResultCode: Integer;
 begin
-  // Gracefully terminate any tray-minimized instance so upgrades/uninstall never hit locked files
+  // Gracefully terminate UI and background Host processes so upgrades/uninstall never hit locked files
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM LumenSync.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM LumenSync.Host.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(250);
 end;
 

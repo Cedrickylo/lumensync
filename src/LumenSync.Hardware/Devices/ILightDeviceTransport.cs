@@ -2,14 +2,6 @@ using LumenSync.Core.Models;
 
 namespace LumenSync.Hardware.Devices;
 
-public readonly record struct DiscoveredLightDevice(
-    string Id,
-    string Name,
-    DeviceTransport Transport,
-    string AddressOrPath,
-    int DefaultLedCount,
-    int SignalRssi = 0);
-
 public interface ILightDeviceTransport : IAsyncDisposable
 {
     string Id { get; }

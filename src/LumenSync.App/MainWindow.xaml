@@ -4,9 +4,6 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="LumenSync">
-    <Window.SystemBackdrop>
-        <MicaBackdrop Kind="BaseAlt" />
-    </Window.SystemBackdrop>
 
     <Grid x:Name="RootGrid" SizeChanged="OnRootSizeChanged">
         <Grid.KeyboardAccelerators>
@@ -100,23 +97,24 @@
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Grid>
                                 <Slider x:Name="HeaderBrightnessSlider" Minimum="0" Maximum="100" Value="80"
+                                        IsThumbToolTipEnabled="True"
                                         Margin="0,-4,0,-6" ValueChanged="OnHeaderBrightnessChanged" />
                             </StackPanel>
 
-                            <ToggleButton x:Name="HeaderGameModeBtn" Height="32" Padding="9,0" Click="OnHeaderGameModeClick"
-                                          ToolTipService.ToolTip="Game Mode — DXGI GPU capture &amp; zero-interference pacing">
+                            <ToggleButton x:Name="HeaderGameModeBtn" MinHeight="36" Padding="10,0" Click="OnHeaderGameModeClick"
+                                          ToolTipService.ToolTip="Game Mode · DXGI GPU capture &amp; zero-interference pacing">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE7FC;" FontSize="13" />
                                     <TextBlock x:Name="HeaderGameLabel" Text="Game" FontSize="12" />
                                 </StackPanel>
                             </ToggleButton>
 
-                            <Button Height="32" Width="34" Padding="0" Click="OnQuickControlsClick"
+                            <Button MinHeight="36" MinWidth="36" Padding="0" Click="OnQuickControlsClick"
                                     ToolTipService.ToolTip="Open Quick Controls">
                                 <FontIcon Glyph="&#xE8A7;" FontSize="13" />
                             </Button>
 
-                            <Button x:Name="HeaderStartStopBtn" Content="Start" MinWidth="74" Height="32"
+                            <Button x:Name="HeaderStartStopBtn" Content="Start" MinWidth="74" MinHeight="36"
                                     Style="{StaticResource AccentButtonStyle}" Click="OnHeaderStartStopClick" />
                         </StackPanel>
                     </Grid>
@@ -126,7 +124,7 @@
                 <Grid x:Name="BreadcrumbHeaderBar" Grid.Row="0" Padding="24,14,24,6" Visibility="Visible">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Button x:Name="BreadcrumbBackBtn"
-                                Width="34" Height="34" Padding="0"
+                                Width="38" Height="38" Padding="0"
                                 Background="Transparent" BorderThickness="0"
                                 CornerRadius="6"
                                 Click="OnBreadcrumbBackClick"
@@ -154,11 +152,11 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="FooterSummaryText" Text="Disconnected · Efficiency Mode" VerticalAlignment="Center"
+                        <TextBlock x:Name="FooterSummaryText" Text="Offline · Sleeping" VerticalAlignment="Center"
                                    Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" Style="{StaticResource MutedCaptionStyle}" />
 
                         <Button x:Name="ConnectionDetailsBtn" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                Background="Transparent" BorderThickness="0" Padding="8,2" Height="26">
+                                Background="Transparent" BorderThickness="0" Padding="10,4" MinHeight="30">
                             <Button.Flyout>
                                 <Flyout Placement="TopEdgeAlignedRight" Opening="OnConnectionDetailsOpening">
                                     <StackPanel Width="340" Spacing="8">

@@ -14,9 +14,10 @@ $stagingRoot = Join-Path $repoRoot "dist\staging"
 $trimTmp = Join-Path $repoRoot "dist\trim-tmp"
 $appStage = Join-Path $stagingRoot "app"
 $appProj = Join-Path $repoRoot "src\LumenSync.App\LumenSync.App.csproj"
+$hostProj = Join-Path $repoRoot "src\LumenSync.Host\LumenSync.Host.csproj"
 
-Write-Host "==> 1. Stopping any running LumenSync instance..." -ForegroundColor Cyan
-Get-Process -Name LumenSync -ErrorAction SilentlyContinue | Stop-Process -Force
+Write-Host "==> 1. Stopping any running LumenSync processes..." -ForegroundColor Cyan
+Get-Process -Name LumenSync, LumenSync.Host -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
 Write-Host "==> 2. Generating trimmed Microsoft.Windows.SDK.NET.dll (WinUI/WinRT rooted)..." -ForegroundColor Cyan
@@ -28,23 +29,41 @@ $trimmedSdkDll = Join-Path $trimTmp "Microsoft.Windows.SDK.NET.dll"
 if (-not (Test-Path $trimmedSdkDll)) { throw "Trimmed Microsoft.Windows.SDK.NET.dll not found." }
 Write-Host ("    Trimmed Microsoft.Windows.SDK.NET.dll: {0:N2} MB" -f ((Get-Item $trimmedSdkDll).Length / 1MB))
 
-Write-Host "==> 3. Clean-building framework-dependent LumenSync.App (Release, x64)..." -ForegroundColor Cyan
+Write-Host "==> 3. Clean-building framework-dependent LumenSync.Host & LumenSync.App (Release, x64)..." -ForegroundColor Cyan
+dotnet clean $hostProj -p:Platform=x64 -c Release | Out-Null
+dotnet build $hostProj -p:Platform=x64 -c Release -p:SelfContained=false
+if ($LASTEXITCODE -ne 0) { throw "LumenSync.Host build failed." }
+
 dotnet clean $appProj -p:Platform=x64 -c Release | Out-Null
 dotnet build $appProj -p:Platform=x64 -c Release -p:SelfContained=false
 if ($LASTEXITCODE -ne 0) { throw "LumenSync.App build failed." }
 
-Write-Host "==> 4. Preparing compact staging directory (trimmed WinRT SDK, no PDBs, no WebView2)..." -ForegroundColor Cyan
+Write-Host "==> 4. Preparing compact staging directory (trimmed WinRT SDK, shared binaries, no PDBs, no WebView2)..." -ForegroundColor Cyan
 if (Test-Path $stagingRoot) { Remove-Item $stagingRoot -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $appStage | Out-Null
 
 $appOut = Join-Path $repoRoot "src\LumenSync.App\bin\x64\Release\net11.0-windows10.0.22621.0\win-x64"
 Get-ChildItem -Path $appOut -Exclude "*.pdb" | Copy-Item -Destination $appStage -Recurse -Force
 
+# Ensure multi-role headless host files are present beside LumenSync.exe (zero duplicated DLLs!)
+$hostOut = Join-Path $repoRoot "src\LumenSync.Host\bin\x64\Release\net11.0-windows10.0.22621.0\win-x64"
+foreach ($hf in @("LumenSync.Host.exe", "LumenSync.Host.dll", "LumenSync.Host.deps.json", "LumenSync.Host.runtimeconfig.json")) {
+    $srcFile = Join-Path $hostOut $hf
+    if (Test-Path $srcFile) { Copy-Item $srcFile (Join-Path $appStage $hf) -Force }
+}
+
 # Swap in the safely trimmed Microsoft.Windows.SDK.NET.dll (~0.56 MB vs 24.88 MB)
 Copy-Item $trimmedSdkDll (Join-Path $appStage "Microsoft.Windows.SDK.NET.dll") -Force
 
-# Remove unused WebView2 binaries (LumenSync is pure native WinUI 3 with zero WebView2 usage)
-foreach ($unused in @("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Core.Projection.dll", "WebView2Loader.dll")) {
+# Remove unused WebView2 & WindowsAppSDK projection binaries to minimize disk footprint
+foreach ($unused in @(
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.Core.Projection.dll",
+    "WebView2Loader.dll",
+    "Microsoft.Security.Authentication.OAuth.Projection.dll",
+    "Microsoft.Windows.ApplicationModel.Background.UniversalBGTask.dll",
+    "Microsoft.Windows.Management.Deployment.Projection.dll"
+)) {
     $uPath = Join-Path $appStage $unused
     if (Test-Path $uPath) { Remove-Item $uPath -Force }
 }
@@ -71,6 +90,7 @@ for ($i = 1; $i -le 8; $i++) {
     }
 }
 if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+Get-Process -Name LumenSync, LumenSync.Host -ErrorAction SilentlyContinue | Stop-Process -Force
 if (Test-Path $crash) { throw "crash.log detected during staged smoke test: $(Get-Content $crash -Raw)" }
 if (-not $ready) { throw "Staged LumenSync.exe window did not become ready." }
 

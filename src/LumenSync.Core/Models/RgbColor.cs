@@ -137,6 +137,28 @@ public readonly record struct RgbColor(byte R, byte G, byte B)
             (byte)Math.Clamp(Math.Round(B * factor), 0, 255));
     }
 
+    /// <summary>
+    /// Exact algebraic HSV saturation scaling in RGB space (preserves Hue and Value identically
+    /// without ToHsv/FromHsv conversions, branching, or hue-sector math).
+    /// </summary>
+    public RgbColor ScaleSaturation(double saturationFactor)
+    {
+        int max = Math.Max(R, Math.Max(G, B));
+        int min = Math.Min(R, Math.Min(G, B));
+        int delta = max - min;
+        if (max == 0 || delta == 0) return this;
+
+        double k = Math.Max(0.0, saturationFactor);
+        // Clamp effective multiplier so scaled saturation never exceeds 1.0 (where min' would go < 0)
+        double maxScale = (double)max / delta;
+        double scale = k < maxScale ? k : maxScale;
+
+        return new RgbColor(
+            (byte)Math.Clamp(Math.Round(max - (max - R) * scale), 0, 255),
+            (byte)Math.Clamp(Math.Round(max - (max - G) * scale), 0, 255),
+            (byte)Math.Clamp(Math.Round(max - (max - B) * scale), 0, 255));
+    }
+
     public RgbColor RemapChannels(ChannelOrder order) => order switch
     {
         ChannelOrder.Rgb => this,

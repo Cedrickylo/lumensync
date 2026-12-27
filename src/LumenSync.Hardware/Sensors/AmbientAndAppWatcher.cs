@@ -1,14 +1,20 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Windows.Devices.Sensors;
 
 namespace LumenSync.Hardware.Sensors;
 
 /// <summary>
-/// Provides Windows Ambient Light Sensor (ALS) lux readings and active foreground process name detection.
+/// Provides Windows Ambient Light Sensor (ALS) lux readings and fast, low-overhead
+/// Win32 process name resolution for foreground / launched windows.
 /// </summary>
 public sealed partial class AmbientAndAppWatcher
 {
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+    private static IntPtr s_cachedHwnd;
+    private static uint s_cachedPid;
+    private static string? s_cachedProcName;
+
     private LightSensor? _lightSensor;
     private bool _probed;
 
@@ -37,19 +43,46 @@ public sealed partial class AmbientAndAppWatcher
     }
 
     public static string? GetForegroundProcessName()
+        => GetProcessNameForWindow(GetForegroundWindow());
+
+    /// <summary>
+    /// Fast, zero-Process-object Win32 process name lookup using PROCESS_QUERY_LIMITED_INFORMATION
+    /// + QueryFullProcessImageNameW (works even for elevated games without admin rights).
+    /// </summary>
+    public static unsafe string? GetProcessNameForWindow(IntPtr hwnd)
     {
-        IntPtr hwnd = GetForegroundWindow();
         if (hwnd == IntPtr.Zero) return null;
         GetWindowThreadProcessId(hwnd, out uint pid);
         if (pid == 0) return null;
+
+        if (hwnd == s_cachedHwnd && pid == s_cachedPid && s_cachedProcName is not null)
+        {
+            return s_cachedProcName;
+        }
+
+        IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return null;
+
         try
         {
-            using var p = Process.GetProcessById((int)pid);
-            return p.ProcessName;
+            char* buf = stackalloc char[260];
+            uint size = 260;
+            if (!QueryFullProcessImageNameW(hProc, 0, buf, ref size) || size == 0)
+                return null;
+
+            ReadOnlySpan<char> fullPath = new(buf, (int)size);
+            ReadOnlySpan<char> fileName = Path.GetFileNameWithoutExtension(fullPath);
+            if (fileName.IsEmpty) return null;
+
+            string name = fileName.ToString();
+            s_cachedHwnd = hwnd;
+            s_cachedPid = pid;
+            s_cachedProcName = name;
+            return name;
         }
-        catch
+        finally
         {
-            return null;
+            CloseHandle(hProc);
         }
     }
 
@@ -58,4 +91,15 @@ public sealed partial class AmbientAndAppWatcher
 
     [LibraryImport("user32.dll")]
     private static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, char* lpExeName, ref uint lpdwSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(IntPtr hObject);
 }

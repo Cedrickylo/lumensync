@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using LumenSync.Core.Engine;
 using LumenSync.Core.Models;
@@ -6,10 +7,13 @@ namespace LumenSync.Hardware.Audio;
 
 /// <summary>
 /// Pure native Windows WASAPI Loopback & Microphone audio capturer (zero external NuGet audio frameworks).
-/// Starts on-demand only when Music or Blend mode is active, and stops cleanly when unused.
+/// Starts on-demand only when Music or Blend mode is active, adapts polling rate down during silence,
+/// and stops cleanly when unused.
 /// </summary>
 public sealed class WasapiAudioCapturer : IDisposable
 {
+    private const float SignalThreshold = 0.0005f; // ~ -66 dBFS
+
     private readonly float[] _ring = new float[AudioFftAnalyzer.FftSize * 2]; // 2048 (power of two)
     private readonly global::System.Threading.Lock _ringLock = new();
     private int _ringWritePos;
@@ -17,17 +21,43 @@ public sealed class WasapiAudioCapturer : IDisposable
     private AudioInputSource _currentSource = AudioInputSource.SystemLoopback;
     private CancellationTokenSource? _cts;
     private Task? _captureTask;
+    private long _lastSignalTicks;
+    private long _lastPacketTicks;
+    private long _packetSequence;
+    private volatile bool _ringClearedForSilence = true;
+    private bool _wasSilentForCallback;
     private bool _disposed;
 
     public bool IsRunning => _captureTask is { IsCompleted: false };
     public int SampleRate => _sampleRate;
     public string? LastError { get; private set; }
+    public bool IsRingSilent => _ringClearedForSilence;
+    public long PacketSequence => Volatile.Read(ref _packetSequence);
+
+    public double SilenceDurationSeconds
+    {
+        get
+        {
+            long lastSig = Volatile.Read(ref _lastSignalTicks);
+            return lastSig == 0 ? 0.0 : Stopwatch.GetElapsedTime(lastSig).TotalSeconds;
+        }
+    }
+
+    public bool IsSilent => !IsRunning || SilenceDurationSeconds >= 0.6;
+
+    /// <summary>Fired when non-silent audio resumes after an idle silence period.</summary>
+    public event Action? SignalResumed;
 
     public void EnsureStarted(AudioInputSource source)
     {
         if (IsRunning && _currentSource == source) return;
         Stop();
         _currentSource = source;
+        long now = Stopwatch.GetTimestamp();
+        Volatile.Write(ref _lastSignalTicks, now);
+        Volatile.Write(ref _lastPacketTicks, now);
+        _ringClearedForSilence = false;
+        _wasSilentForCallback = false;
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
         _captureTask = Task.Run(() => CaptureLoop(source, token), token);
@@ -43,6 +73,12 @@ public sealed class WasapiAudioCapturer : IDisposable
             _cts = null;
             _captureTask = null;
         }
+        lock (_ringLock)
+        {
+            Array.Clear(_ring);
+            _ringWritePos = 0;
+        }
+        _ringClearedForSilence = true;
     }
 
     public void CopyLatestMonoSamples(Span<float> destination)
@@ -92,7 +128,7 @@ public sealed class WasapiAudioCapturer : IDisposable
             int bitsPerSample = fmt.wBitsPerSample;
 
             uint flags = source == AudioInputSource.SystemLoopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0u;
-            long bufferDuration = 10_000_000 / 20; // 50ms buffer
+            long bufferDuration = 10_000_000 / 10; // 100ms buffer so 20ms active wakeups never overflow
             Marshal.ThrowExceptionForHR(audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, bufferDuration, 0, mixFormatPtr, Guid.Empty));
 
             Guid iidCapture = IID_IAudioCaptureClient;
@@ -101,10 +137,25 @@ public sealed class WasapiAudioCapturer : IDisposable
 
             Marshal.ThrowExceptionForHR(audioClient.Start());
             LastError = null;
+            long startTicks = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastSignalTicks, startTicks);
+            Volatile.Write(ref _lastPacketTicks, startTicks);
 
             while (!ct.IsCancellationRequested)
             {
-                Thread.Sleep(10);
+                double silenceSec = SilenceDurationSeconds;
+                if (silenceSec >= 0.6)
+                {
+                    _wasSilentForCallback = true;
+                }
+
+                // Adapt wakeup interval down (20ms active -> 50ms -> 200ms silent) to cut thread wakeups & CPU drain
+                int sleepMs = silenceSec < 0.6 ? 20 : (silenceSec < 2.0 ? 50 : 200);
+                if (ct.WaitHandle.WaitOne(sleepMs)) break;
+
+                bool gotAnyPacket = false;
+                bool signalDetectedThisWake = false;
+
                 while (!ct.IsCancellationRequested)
                 {
                     if (captureClient.GetNextPacketSize(out uint packetFrames) != 0 || packetFrames == 0)
@@ -113,15 +164,48 @@ public sealed class WasapiAudioCapturer : IDisposable
                     if (captureClient.GetBuffer(out IntPtr dataPtr, out uint framesAvailable, out uint bufFlags, out _, out _) != 0)
                         break;
 
+                    gotAnyPacket = true;
                     try
                     {
                         bool silent = (bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero;
-                        PushInterleavedSamples(dataPtr, (int)framesAvailable, channels, bitsPerSample, silent);
+                        if (PushInterleavedSamples(dataPtr, (int)framesAvailable, channels, bitsPerSample, silent))
+                        {
+                            signalDetectedThisWake = true;
+                        }
                     }
                     finally
                     {
                         captureClient.ReleaseBuffer(framesAvailable);
                     }
+                }
+
+                long nowTicks = Stopwatch.GetTimestamp();
+                if (gotAnyPacket)
+                {
+                    Volatile.Write(ref _lastPacketTicks, nowTicks);
+                    if (signalDetectedThisWake)
+                    {
+                        Volatile.Write(ref _lastSignalTicks, nowTicks);
+                        Interlocked.Increment(ref _packetSequence);
+                        _ringClearedForSilence = false;
+                        if (_wasSilentForCallback)
+                        {
+                            _wasSilentForCallback = false;
+                            SignalResumed?.Invoke();
+                        }
+                    }
+                    else if (!_ringClearedForSilence && Stopwatch.GetElapsedTime(Volatile.Read(ref _lastSignalTicks), nowTicks).TotalMilliseconds >= 80.0)
+                    {
+                        lock (_ringLock) { Array.Clear(_ring); }
+                        _ringClearedForSilence = true;
+                    }
+                }
+                else if (!_ringClearedForSilence && Stopwatch.GetElapsedTime(Volatile.Read(ref _lastPacketTicks), nowTicks).TotalMilliseconds >= 60.0)
+                {
+                    // WASAPI loopback stops emitting packets when all render sessions are idle:
+                    // clear stale audio samples once so Music mode cleanly decays to silence.
+                    lock (_ringLock) { Array.Clear(_ring); }
+                    _ringClearedForSilence = true;
                 }
             }
 
@@ -141,23 +225,31 @@ public sealed class WasapiAudioCapturer : IDisposable
         }
     }
 
-    private unsafe void PushInterleavedSamples(IntPtr dataPtr, int frames, int channels, int bitsPerSample, bool silent)
+    private unsafe bool PushInterleavedSamples(IntPtr dataPtr, int frames, int channels, int bitsPerSample, bool silent)
     {
-        lock (_ringLock)
+        if (silent)
         {
-            int mask = _ring.Length - 1;
-            int writePos = _ringWritePos;
+            if (_ringClearedForSilence) return false;
 
-            if (silent)
+            lock (_ringLock)
             {
+                int mask = _ring.Length - 1;
+                int writePos = _ringWritePos;
                 for (int i = 0; i < frames; i++)
                 {
                     _ring[writePos] = 0f;
                     writePos = (writePos + 1) & mask;
                 }
                 _ringWritePos = writePos;
-                return;
             }
+            return false;
+        }
+
+        float peak = 0f;
+        lock (_ringLock)
+        {
+            int mask = _ring.Length - 1;
+            int writePos = _ringWritePos;
 
             if (bitsPerSample == 32)
             {
@@ -167,7 +259,10 @@ public sealed class WasapiAudioCapturer : IDisposable
                     for (int i = 0; i < frames; i++)
                     {
                         int baseIdx = i << 1;
-                        _ring[writePos] = (f[baseIdx] + f[baseIdx + 1]) * 0.5f;
+                        float mono = (f[baseIdx] + f[baseIdx + 1]) * 0.5f;
+                        float abs = MathF.Abs(mono);
+                        if (abs > peak) peak = abs;
+                        _ring[writePos] = mono;
                         writePos = (writePos + 1) & mask;
                     }
                 }
@@ -179,7 +274,10 @@ public sealed class WasapiAudioCapturer : IDisposable
                         float mono = 0f;
                         int baseIdx = i * channels;
                         for (int c = 0; c < channels; c++) mono += f[baseIdx + c];
-                        _ring[writePos] = mono * invChannels;
+                        mono *= invChannels;
+                        float abs = MathF.Abs(mono);
+                        if (abs > peak) peak = abs;
+                        _ring[writePos] = mono;
                         writePos = (writePos + 1) & mask;
                     }
                 }
@@ -193,13 +291,18 @@ public sealed class WasapiAudioCapturer : IDisposable
                     float mono = 0f;
                     int baseIdx = i * channels;
                     for (int c = 0; c < channels; c++) mono += s[baseIdx + c];
-                    _ring[writePos] = mono * scale;
+                    mono *= scale;
+                    float abs = MathF.Abs(mono);
+                    if (abs > peak) peak = abs;
+                    _ring[writePos] = mono;
                     writePos = (writePos + 1) & mask;
                 }
             }
 
             _ringWritePos = writePos;
         }
+
+        return peak > SignalThreshold;
     }
 
     public void Dispose()

@@ -18,7 +18,17 @@
     <!-- Source-generated System.Text.Json (LumenSyncJsonContext) requires zero runtime JSON reflection -->
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <!-- Custom Program.Main for fast zero-WinUI tray startup & single-instance IPC -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!-- Workstation GC + return freed segments immediately to OS -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
 
   <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
     <TrimmerRootAssembly Include="LumenSync" />
@@ -38,5 +48,20 @@
   <ItemGroup>
     <ProjectReference Include="..\LumenSync.Core\LumenSync.Core.csproj" />
     <ProjectReference Include="..\LumenSync.Hardware\LumenSync.Hardware.csproj" />
+    <ProjectReference Include="..\LumenSync.Host\LumenSync.Host.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <!-- Co-locate only the tiny LumenSync.Host apphost/assembly/config beside LumenSync.exe (zero duplicate DLLs!) -->
+  <Target Name="CopyHostBinaries" AfterTargets="Build" Condition="'$(PublishTrimmed)' != 'true'">
+    <PropertyGroup>
+      <_HostOutDir>..\LumenSync.Host\bin\$(Platform)\$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\</_HostOutDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_HostFiles Include="$(_HostOutDir)LumenSync.Host.exe" />
+      <_HostFiles Include="$(_HostOutDir)LumenSync.Host.dll" />
+      <_HostFiles Include="$(_HostOutDir)LumenSync.Host.deps.json" />
+      <_HostFiles Include="$(_HostOutDir)LumenSync.Host.runtimeconfig.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_HostFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="Exists('$(_HostOutDir)LumenSync.Host.exe')" />
+  </Target>
 </Project>

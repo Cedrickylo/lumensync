@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using LumenSync.Core.Ipc;
 using LumenSync.Core.Models;
 
 namespace LumenSync.Core.Engine;
@@ -46,3 +47,42 @@ public sealed class DiagnosticsReport
 [JsonSerializable(typeof(RgbSequenceRecording))]
 [JsonSerializable(typeof(DiagnosticsReport))]
 public partial class LumenSyncJsonContext : JsonSerializerContext;
+
+/// <summary>
+/// Compact (non-indented) source-generated JSON context for low-latency Named Pipe IPC
+/// and compact disk storage (e.g. recorded sequences), cutting serialization CPU, memory, and I/O.
+/// </summary>
+[JsonSourceGenerationOptions(
+    WriteIndented = false,
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    UseStringEnumConverter = true)]
+[JsonSerializable(typeof(AppSettings))]
+[JsonSerializable(typeof(SyncGroupConfig))]
+[JsonSerializable(typeof(DiscoveredLightDevice))]
+[JsonSerializable(typeof(RgbSequenceRecording))]
+[JsonSerializable(typeof(IpcEnvelope))]
+[JsonSerializable(typeof(IpcRegisterClientRequest))]
+[JsonSerializable(typeof(IpcEngineStateDto))]
+[JsonSerializable(typeof(IpcPreviewBatchDto))]
+[JsonSerializable(typeof(IpcTrayUpdateDto))]
+[JsonSerializable(typeof(IpcPushSettingsRequest))]
+[JsonSerializable(typeof(IpcPowerRequest))]
+[JsonSerializable(typeof(IpcModeRequest))]
+[JsonSerializable(typeof(IpcApplySceneRequest))]
+[JsonSerializable(typeof(IpcSyncGroupAssignRequest))]
+[JsonSerializable(typeof(IpcGroupOffsetRequest))]
+[JsonSerializable(typeof(IpcCalibrationLedRequest))]
+[JsonSerializable(typeof(IpcPinOrderTestRequest))]
+[JsonSerializable(typeof(IpcAutoDetectResult))]
+[JsonSerializable(typeof(IpcTriggerCueRequest))]
+[JsonSerializable(typeof(IpcFocusTimerRequest))]
+[JsonSerializable(typeof(IpcGameEventRequest))]
+[JsonSerializable(typeof(IpcUiVisibilityRequest))]
+[JsonSerializable(typeof(IpcForegroundEventRequest))]
+[JsonSerializable(typeof(IpcBoolValue))]
+[JsonSerializable(typeof(IpcIntValue))]
+[JsonSerializable(typeof(IpcStringValue))]
+[JsonSerializable(typeof(IpcStringListValue))]
+[JsonSerializable(typeof(IpcDiscoveredDeviceList))]
+[JsonSerializable(typeof(IpcUiActivationCommand))]
+public partial class LumenSyncCompactJsonContext : JsonSerializerContext;

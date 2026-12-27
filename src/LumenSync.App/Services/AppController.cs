@@ -1,10 +1,13 @@
+using System.IO.Pipes;
+using System.Text.Json;
 using LumenSync.Core.Engine;
+using LumenSync.Core.Ipc;
 using LumenSync.Core.Models;
-using LumenSync.Hardware.Engine;
-using LumenSync.Hardware.Integrations;
 using LumenSync.Hardware.System;
+using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using Windows.UI.ViewManagement;
@@ -12,14 +15,22 @@ using WinRT.Interop;
 
 namespace LumenSync.App.Services;
 
+/// <summary>
+/// Isolated WinUI 3 UI controller.
+/// Delegates all hardware, lighting rendering, USB/BLE I/O, routines, CS2 GSI, and tray hosting
+/// to the separate <c>LumenSync.Host.exe</c> processes so UI crashes never affect lighting and
+/// closing to tray frees 100% of WinUI 3 RAM and GPU resources.
+/// </summary>
 public sealed class AppController : IAsyncDisposable
 {
     public static AppController Current { get; private set; } = null!;
 
-    public AppSettings Settings { get; }
-    public LumenSyncEngine Engine { get; }
-    public OptInIntegrationsHost Integrations { get; }
-    public NativeWin32TrayHost Tray { get; }
+    private readonly RemoteEngineClient _remoteEngine;
+    private readonly CancellationTokenSource _uiPipeCts = new();
+    private Task? _uiPipeTask;
+
+    public AppSettings Settings => _remoteEngine.Settings;
+    public ILumenSyncEngine Engine => _remoteEngine;
     public string IconDirectory { get; }
     public DispatcherQueue UiDispatcher { get; }
 
@@ -30,6 +41,7 @@ public sealed class AppController : IAsyncDisposable
 
     private MainWindow? _mainWindow;
     private Windows.QuickControlsWindow? _quickWindow;
+    private long _quickWindowLastDeactivatedMs;
     private bool _isExiting;
 
     public AppController(DispatcherQueue uiDispatcher)
@@ -37,13 +49,13 @@ public sealed class AppController : IAsyncDisposable
         Current = this;
         UiDispatcher = uiDispatcher;
         IconDirectory = Path.Combine(SettingsStore.DataDirectory, "icons");
+        ProceduralIconFactory.EnsureIconFiles(IconDirectory);
 
-        Settings = SettingsStore.LoadOrCreate();
-        Engine = new LumenSyncEngine(Settings);
-        Integrations = new OptInIntegrationsHost(Engine);
-        Tray = new NativeWin32TrayHost(IconDirectory);
-
-        WireTrayAndEngineEvents();
+        _remoteEngine = new RemoteEngineClient();
+        _remoteEngine.QuitSignalReceived += () =>
+        {
+            UiDispatcher.TryEnqueue(ExitUiProcessOnly);
+        };
     }
 
     public void SelectDevice(string? deviceId)
@@ -59,29 +71,81 @@ public sealed class AppController : IAsyncDisposable
         return Settings.Devices.FirstOrDefault(d => d.Id == SelectedDeviceId) ?? Settings.Devices[0];
     }
 
-    public async Task InitializeAsync(bool startMinimized)
+    public async Task InitializeAsync(bool startQuickOnly)
     {
         ApplyAccentColorResources();
-        Tray.RefreshNativeMenuTheme(Settings.Theme);
-        Tray.SyncGlobalHotkeys(Settings.Scenes);
-        Integrations.SyncListenersFromSettings();
+        _uiPipeTask = Task.Run(() => RunUiActivationServerAsync(_uiPipeCts.Token));
 
-        // Always create MainWindow on UI thread so WinUI 3's DispatcherQueue stays alive even when minimized to tray,
-        // but skip loading pages & Mica backdrop when starting minimized
-        EnsureMainWindowCreatedSync(startMinimized);
-        if (startMinimized)
+        await _remoteEngine.StartAsync();
+        ApplyAccentColorResources();
+
+        if (startQuickOnly)
         {
-            IsMainWindowVisible = false;
-            Engine.SetMainWindowVisibility(false);
+            ShowQuickControlsSync(anchorToTray: true);
         }
         else
         {
-            IsMainWindowVisible = true;
-            _mainWindow!.RestoreAndBringToFront();
-            Engine.SetMainWindowVisibility(true);
+            ShowMainWindowSync();
         }
+    }
 
-        await Engine.StartAsync();
+    private async Task RunUiActivationServerAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream? pipe = null;
+            try
+            {
+                pipe = new NamedPipeServerStream(
+                    IpcEndpoints.UiPipeName,
+                    PipeDirection.In,
+                    4,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+                await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                var env = await IpcFrameCodec.ReadEnvelopeAsync(pipe, ct).ConfigureAwait(false);
+                if (env?.PayloadJson is not null)
+                {
+                    var cmd = JsonSerializer.Deserialize(env.PayloadJson, LumenSyncCompactJsonContext.Default.IpcUiActivationCommand);
+                    if (cmd is not null) HandleUiActivationCommand(cmd);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                try { await Task.Delay(100, ct).ConfigureAwait(false); } catch { break; }
+            }
+            finally
+            {
+                try { pipe?.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private void HandleUiActivationCommand(IpcUiActivationCommand cmd)
+    {
+        switch (cmd.Action)
+        {
+            case "ShowMain":
+                ShowMainWindow();
+                break;
+            case "ShowQuick":
+                ShowQuickControls(cmd.AnchorToTray);
+                break;
+            case "ToggleQuick":
+                ToggleQuickControls(cmd.AnchorToTray);
+                break;
+            case "ApplyTheme":
+                ApplyThemeEverywhere();
+                break;
+            case "Quit":
+                UiDispatcher.TryEnqueue(ExitUiProcessOnly);
+                break;
+        }
     }
 
     public void ShowMainWindow()
@@ -109,9 +173,10 @@ public sealed class AppController : IAsyncDisposable
     {
         if (_mainWindow is null)
         {
-            _mainWindow = new MainWindow(startMinimized);
+            _mainWindow = new MainWindow(startMinimized, Engine.LastMainNavTag);
             _mainWindow.Closed += OnMainWindowClosed;
             ApplyThemeToWindow(_mainWindow);
+            ApplyBackdropToWindow(_mainWindow);
         }
     }
 
@@ -121,50 +186,147 @@ public sealed class AppController : IAsyncDisposable
         IsMainWindowVisible = true;
         _mainWindow!.RestoreAndBringToFront();
         Engine.SetMainWindowVisibility(true);
+
+        // Close Quick Controls AFTER MainWindow is active so WinUI 3 never exits during handoff
+        if (_quickWindow is not null)
+        {
+            _quickWindow.DismissImmediate();
+            _quickWindow = null;
+            Engine.SetQuickControlsVisibility(false);
+        }
+        _quickWindowLastDeactivatedMs = 0;
+    }
+
+    public void NotifyQuickControlsDeactivatedDismiss()
+    {
+        _quickWindowLastDeactivatedMs = Environment.TickCount64;
+    }
+
+    public void ToggleQuickControls(bool anchorToTray = true)
+    {
+        UiDispatcher.TryEnqueue(() =>
+        {
+            if (_quickWindow is not null)
+            {
+                _quickWindow.DismissAnimated();
+                return;
+            }
+
+            if (anchorToTray && (Environment.TickCount64 - _quickWindowLastDeactivatedMs) < 550)
+            {
+                _quickWindowLastDeactivatedMs = 0;
+                return;
+            }
+
+            ShowQuickControlsSync(anchorToTray);
+        });
     }
 
     public void ShowQuickControls(bool anchorToTray = false)
     {
-        UiDispatcher.TryEnqueue(() =>
+        UiDispatcher.TryEnqueue(() => ShowQuickControlsSync(anchorToTray));
+    }
+
+    private void ShowQuickControlsSync(bool anchorToTray)
+    {
+        _quickWindowLastDeactivatedMs = 0;
+        if (_quickWindow is null)
         {
-            if (_quickWindow is null)
+            _quickWindow = new Windows.QuickControlsWindow();
+            _quickWindow.Closed += (_, _) =>
             {
-                _quickWindow = new Windows.QuickControlsWindow();
-                _quickWindow.Closed += (_, _) =>
+                _quickWindow = null;
+                Engine.SetQuickControlsVisibility(false);
+                if (_mainWindow is null && !_isExiting)
                 {
-                    _quickWindow = null;
-                    Engine.SetQuickControlsVisibility(false);
-                    if (!IsMainWindowVisible)
-                    {
-                        Engine.RequestBackgroundMemoryTrim();
-                    }
-                };
-                ApplyThemeToWindow(_quickWindow);
-            }
-            Engine.SetQuickControlsVisibility(true);
-            _quickWindow.ShowAtTrayPosition(anchorToTray);
-        });
+                    ExitUiProcessOnly();
+                }
+            };
+            ApplyThemeToWindow(_quickWindow);
+            ApplyBackdropToWindow(_quickWindow);
+        }
+        Engine.SetQuickControlsVisibility(true);
+        _quickWindow.ShowAtTrayPosition(anchorToTray);
     }
 
     public void NavigateToDeviceControl(string deviceId)
     {
         SelectDevice(deviceId);
-        UiDispatcher.TryEnqueue(() => _mainWindow?.SelectDeviceInSidebar(deviceId));
+        UiDispatcher.TryEnqueue(() =>
+        {
+            ShowMainWindowSync();
+            _mainWindow?.SelectDeviceInSidebar(deviceId);
+        });
     }
 
     public void OpenDeviceCalibrationFromAnywhere(string deviceId)
     {
-        UiDispatcher.TryEnqueue(() => _mainWindow?.OpenDeviceCalibration(deviceId));
+        UiDispatcher.TryEnqueue(() =>
+        {
+            ShowMainWindowSync();
+            _mainWindow?.OpenDeviceCalibration(deviceId);
+        });
+    }
+
+    public bool ShouldUseMicaBackdrop()
+        => Settings.EnableMicaBackdrop
+        && PageTransitionHelper.TransparencyEnabled
+        && PowerEfficiencyManager.IsSystemTransparencyEnabled();
+
+    public void ApplyBackdropEverywhere()
+    {
+        UiDispatcher.TryEnqueue(() =>
+        {
+            if (_mainWindow is not null) ApplyBackdropToWindow(_mainWindow, _mainWindow.IsMinimizedToTaskbar);
+            if (_quickWindow is not null) ApplyBackdropToWindow(_quickWindow);
+        });
+    }
+
+    public void ApplyBackdropToWindow(Window window, bool minimizedOrPaused = false)
+    {
+        bool useMica = !minimizedOrPaused && ShouldUseMicaBackdrop();
+        if (useMica)
+        {
+            if (window.SystemBackdrop is not MicaBackdrop)
+            {
+                window.SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
+            }
+            if (window.Content is Panel rootPanel)
+            {
+                rootPanel.Background = null;
+            }
+        }
+        else
+        {
+            if (window.SystemBackdrop is not null)
+            {
+                window.SystemBackdrop = null;
+            }
+            if (window.Content is Panel rootPanel)
+            {
+                if (Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object brushObj) && brushObj is Brush solidBrush)
+                {
+                    rootPanel.Background = solidBrush;
+                }
+            }
+        }
     }
 
     public void ApplyThemeEverywhere()
     {
-        Tray.RefreshNativeMenuTheme(Settings.Theme);
         UiDispatcher.TryEnqueue(() =>
         {
             ApplyAccentColorResources();
-            if (_mainWindow is not null) ApplyThemeToWindow(_mainWindow, forceVisualRefresh: true);
-            if (_quickWindow is not null) ApplyThemeToWindow(_quickWindow, forceVisualRefresh: true);
+            if (_mainWindow is not null)
+            {
+                ApplyThemeToWindow(_mainWindow, forceVisualRefresh: true);
+                ApplyBackdropToWindow(_mainWindow, _mainWindow.IsMinimizedToTaskbar);
+            }
+            if (_quickWindow is not null)
+            {
+                ApplyThemeToWindow(_quickWindow, forceVisualRefresh: true);
+                ApplyBackdropToWindow(_quickWindow);
+            }
         });
     }
 
@@ -257,7 +419,6 @@ public sealed class AppController : IAsyncDisposable
 
             if (forceVisualRefresh)
             {
-                // Briefly flip RequestedTheme to force WinUI 3 ThemeResource bindings to pick up updated accent brushes live!
                 fe.RequestedTheme = target == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
             }
             fe.RequestedTheme = target;
@@ -274,8 +435,27 @@ public sealed class AppController : IAsyncDisposable
         PowerEfficiencyManager.ApplyNativeWin32Theme(isDark, hwnd);
     }
 
-    public void SyncHotkeys() => Tray.SyncGlobalHotkeys(Settings.Scenes);
+    public void SyncHotkeys() => Engine.SaveSettings();
 
+    /// <summary>Exits ONLY the isolated WinUI 3 UI process (0 MB UI RAM / 0% GPU in tray) while Engine &amp; Tray keep running.</summary>
+    private void ExitUiProcessOnly()
+    {
+        if (_isExiting) return;
+        _isExiting = true;
+
+        _ = Task.Run(async () =>
+        {
+            try { await DisposeAsync().ConfigureAwait(false); } catch { }
+            UiDispatcher.TryEnqueue(() =>
+            {
+                try { _quickWindow?.DismissImmediate(); } catch { }
+                try { _mainWindow?.ForceClose(); } catch { }
+                Application.Current.Exit();
+            });
+        });
+    }
+
+    /// <summary>Full coordinated shutdown of Engine, Capture worker, Tray Supervisor, and UI.</summary>
     public async Task QuitApplicationAsync()
     {
         if (_isExiting) return;
@@ -283,87 +463,53 @@ public sealed class AppController : IAsyncDisposable
 
         try
         {
-            Engine.SaveSettings();
-            if (Settings.TurnOffOnQuit)
-            {
-                await Engine.SetAllPowerAsync(false, immediate: true).ConfigureAwait(false);
-            }
+            await Engine.RequestQuitAsync().ConfigureAwait(false);
         }
         catch { }
 
         await DisposeAsync().ConfigureAwait(false);
         UiDispatcher.TryEnqueue(() =>
         {
-            _quickWindow?.Close();
-            _mainWindow?.ForceClose();
+            try { _quickWindow?.DismissImmediate(); } catch { }
+            try { _mainWindow?.ForceClose(); } catch { }
             Application.Current.Exit();
         });
     }
 
     private void OnMainWindowClosed(object sender, WindowEventArgs args)
     {
-        if (!_isExiting && Settings.MinimizeToTrayOnClose)
+        if (_mainWindow is not null)
         {
-            args.Handled = true;
-            IsMainWindowVisible = false;
-            _mainWindow?.HideToTray();
-            Engine.SetMainWindowVisibility(false);
-            return;
+            Engine.LastMainNavTag = _mainWindow.CurrentNavTag;
         }
+
         IsMainWindowVisible = false;
         _mainWindow = null;
-    }
+        Engine.SetMainWindowVisibility(false);
 
-    private void WireTrayAndEngineEvents()
-    {
-        Tray.MenuContextProvider = () =>
+        if (_isExiting) return;
+
+        if (Settings.MinimizeToTrayOnClose)
         {
-            var snaps = Engine.GetDeviceSnapshots();
-            int conn = snaps.Count(s => s.Status == ConnectionStatus.Connected);
-            string header = conn == 0
-                ? (PowerEfficiencyManager.IsEcoQosActive ? "LumenSync — Disconnected (Efficiency Mode)" : "LumenSync — Disconnected")
-                : $"LumenSync — {conn} light{(conn > 1 ? "s" : "")} connected";
-
-            return new TrayMenuContext
+            // Exit the isolated WinUI 3 UI process cleanly when no windows remain -> 0 MB RAM / 0% GPU in tray!
+            if (_quickWindow is null)
             {
-                StatusHeader = header,
-                AnyLightConnected = conn > 0,
-                AnyLightOn = Engine.AnyLightOn,
-                EcoQosActive = PowerEfficiencyManager.IsEcoQosActive,
-                GameModeActive = Engine.IsGameModeActive,
-                ActiveMode = snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected)?.Mode ?? LightingMode.Off,
-                Scenes = Settings.Scenes
-            };
-        };
+                ExitUiProcessOnly();
+            }
+            return;
+        }
 
-        Tray.OpenRequested += ShowMainWindow;
-        Tray.QuickControlsRequested += () => ShowQuickControls(anchorToTray: true);
-        Tray.ToggleAllPowerRequested += () => _ = Engine.SetAllPowerAsync(!Engine.AnyLightOn);
-        Tray.ToggleGameModeRequested += () => Engine.ToggleManualGameMode();
-        Tray.ScanDevicesRequested += () =>
-        {
-            _ = Engine.RefreshUsbDevicesAsync();
-            ShowMainWindow();
-        };
-        Tray.ModeSelected += mode => _ = Engine.SetAllModeAsync(mode);
-        Tray.SceneSelected += sceneId => _ = Engine.ApplySceneAsync(sceneId);
-        Tray.QuitRequested += () => _ = QuitApplicationAsync();
-        Tray.UsbDevicesChanged += () => _ = Engine.HandleUsbHotPlugAsync();
-        Tray.SystemThemeChanged += _ => ApplyThemeEverywhere();
-        Tray.SleepChanged += sleeping => Engine.HandleSystemSleep(sleeping);
-        Tray.DisplaySleepChanged += off => Engine.HandleDisplaySleep(off);
-        Tray.LockChanged += locked => Engine.HandleSessionLock(locked);
-
-        Engine.TrayVisualStateChanged += (state, tip) =>
-        {
-            UiDispatcher.TryEnqueue(() => Tray.UpdateVisualState(state, tip));
-        };
+        _ = QuitApplicationAsync();
     }
 
     public async ValueTask DisposeAsync()
     {
-        Integrations.Dispose();
-        await Engine.DisposeAsync().ConfigureAwait(false);
-        UiDispatcher.TryEnqueue(() => Tray.Dispose());
+        _uiPipeCts.Cancel();
+        if (_uiPipeTask is not null)
+        {
+            try { await _uiPipeTask.WaitAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false); } catch { }
+        }
+        _uiPipeCts.Dispose();
+        await _remoteEngine.DisposeAsync().ConfigureAwait(false);
     }
 }

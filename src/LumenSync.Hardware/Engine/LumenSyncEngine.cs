@@ -3,10 +3,11 @@ using System.Diagnostics;
 using System.Text.Json;
 using LumenSync.Core.Engine;
 using LumenSync.Core.Icons;
+using LumenSync.Core.Ipc;
 using LumenSync.Core.Models;
-using LumenSync.Hardware.Audio;
 using LumenSync.Hardware.Capture;
 using LumenSync.Hardware.Devices;
+using LumenSync.Hardware.Integrations;
 using LumenSync.Hardware.Sensors;
 using LumenSync.Hardware.System;
 
@@ -15,10 +16,11 @@ namespace LumenSync.Hardware.Engine;
 /// <summary>
 /// Unified background lighting engine driving Robobloq USB HID strips (1/2/3/4 sides, auto-detect)
 /// and ELK-BLEDOM BLE strips (independent by default, manual Sync Groups, complementary mood).
-/// Features automatic EcoQoS Efficiency Mode, DXGI Game Mode, Circadian & PC Load modes,
-/// Guided Strip Calibration, Ambient Light Sensor smoothing, and Cross-Host USB Handoff.
+/// Features automatic EcoQoS Efficiency Mode, DXGI Game Mode, Circadian &amp; PC Load modes,
+/// Guided Strip Calibration, Ambient Light Sensor smoothing, Cross-Host USB Handoff,
+/// and crash-isolated out-of-process DXGI/WASAPI capture.
 /// </summary>
-public sealed class LumenSyncEngine : IAsyncDisposable
+public sealed class LumenSyncEngine : ILumenSyncEngine
 {
     private sealed class DeviceTransitionState
     {
@@ -26,6 +28,14 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         public double StartTimeSec { get; init; }
         public double DurationSec { get; init; }
         public bool PowerOffAtEnd { get; init; }
+    }
+
+    private sealed class CachedScreenStrip
+    {
+        public long FrameSeq;
+        public long SettingsVersion;
+        public int LedCount;
+        public RgbColor[] Colors = Array.Empty<RgbColor>();
     }
 
     private readonly global::System.Threading.Lock _stateLock = new();
@@ -39,16 +49,27 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private readonly ConcurrentDictionary<string, DeviceTransitionState> _transitions = new();
     private readonly ConcurrentDictionary<string, double> _deviceFps = new();
     private readonly ConcurrentDictionary<string, long> _lastFrameTicks = new();
+    private readonly Dictionary<string, CachedScreenStrip> _cachedScreenStrips = new();
     private CancellationTokenSource? _usbHotPlugRetryCts;
     private CancellationTokenSource? _debouncedSaveCts;
     private CancellationTokenSource? _trimMemoryCts;
+    private readonly Timer _scheduleTimer;
+    private readonly Timer _delayedGameCheckTimer;
+    private readonly Timer _calibrationTimer;
+    private volatile bool _isQuietHoursActive;
+    private bool _appEventMonitoringActive;
+    private bool _wasAutoGameMonitoringActive;
+    private int _foregroundEvalQueued;
+    private IntPtr _pendingForegroundHwnd;
+    private int _pendingForegroundLaunchFlag;
 
-    private readonly ScreenSampler _screenSampler = new();
-    private readonly WasapiAudioCapturer _audioCapturer = new();
-    private readonly AudioFftAnalyzer _fftAnalyzer = new();
+    private readonly ICaptureMediaSource _captureSource;
+    private readonly OptInIntegrationsHost _integrations;
     private readonly AmbientAndAppWatcher _sensorWatcher = new();
     private readonly SystemTelemetryWatcher _telemetryWatcher = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private TrayVisualState _lastTrayState = TrayVisualState.Disconnected;
+    private string _lastTrayTooltip = "LumenSync · Offline · Sleeping";
 
     // RGB Sequence recording (up to 60s of LED output)
     private bool _isRecordingSequence;
@@ -67,7 +88,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private bool _isSleeping;
     private bool _isLocked;
     private bool _isDisplayOff;
-    private bool _isMainWindowVisible = true;
+    private bool _isMainWindowVisible;
     private bool _isQuickControlsVisible;
     private bool IsAnyUiVisible => _isMainWindowVisible || _isQuickControlsVisible;
     private bool _autoGameDetected;
@@ -75,6 +96,9 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     private bool _alsManualOverride;
     private DateTime _lastRoutineTick = DateTime.UtcNow;
 
+    private readonly global::System.Threading.Lock _loopLock = new();
+    private readonly SemaphoreSlim _loopWakeSignal = new(0, 1);
+    private long _renderSettingsVersion;
     private CancellationTokenSource? _loopCts;
     private Task? _renderTask;
     private bool _disposed;
@@ -90,16 +114,40 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public string? ActiveGameProcess => _detectedGameProc;
     public double LastCpuPercent => _telemetryWatcher.LastCpuPercent;
     public double LastRamPercent => _telemetryWatcher.LastRamPercent;
-    public string ActiveCaptureBackend => _screenSampler.ActiveBackendName;
+    public string ActiveCaptureBackend => _captureSource.ActiveBackendName;
     public bool IsCalibrating => _calibratingDeviceId is not null;
+    public bool IsEcoQosActive => PowerEfficiencyManager.IsEcoQosActive;
+    public bool IsConnectedToEngine => true;
+    public int EngineProcessId => Environment.ProcessId;
+    public int CaptureProcessId => _captureSource.WorkerProcessId;
+    public int EngineRestartCount => 0;
+    public int CaptureRestartCount => _captureSource.WorkerRestartCount;
+    public string LastMainNavTag { get; set; } = "home";
 
     public event Action? StateChanged;
     public event Action<IReadOnlyList<LightDeviceSnapshot>>? PreviewUpdated;
     public event Action<TrayVisualState, string>? TrayVisualStateChanged;
+    public event Action<bool>? AppEventMonitoringChanged;
+    public event Action? QuitRequested;
 
-    public LumenSyncEngine(AppSettings settings)
+    public LumenSyncEngine(AppSettings settings, ICaptureMediaSource? captureSource = null)
     {
         Settings = settings;
+        _captureSource = captureSource ?? CreateDefaultCaptureSource();
+        _integrations = new OptInIntegrationsHost(this);
+        _isQuietHoursActive = settings.QuietHours.IsActiveAt(TimeOnly.FromDateTime(DateTime.Now));
+        _scheduleTimer = new Timer(OnScheduleTimerFired, null, Timeout.Infinite, Timeout.Infinite);
+        _delayedGameCheckTimer = new Timer(OnDelayedGameCheckFired, null, Timeout.Infinite, Timeout.Infinite);
+        _calibrationTimer = new Timer(OnCalibrationTimeoutFired, null, Timeout.Infinite, Timeout.Infinite);
+        _captureSource.AudioSignalResumed += WakeRenderLoop;
+    }
+
+    private static ICaptureMediaSource CreateDefaultCaptureSource()
+    {
+        string hostExe = Path.Combine(AppContext.BaseDirectory, "LumenSync.Host.exe");
+        return File.Exists(hostExe)
+            ? new OutOfProcessCaptureMediaSource(hostExe)
+            : new InProcessCaptureMediaSource();
     }
 
     public int ConnectedDeviceCount => _transports.Values.Count(t => t.Status == ConnectionStatus.Connected);
@@ -127,9 +175,121 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public async Task StartAsync()
     {
         RecordHistory("Lifecycle", "LumenSync engine started");
+        _integrations.SyncListenersFromSettings();
         await RefreshUsbDevicesAsync().ConfigureAwait(false);
         await TryReconnectSavedBleDevicesAsync().ConfigureAwait(false);
         EvaluatePowerAndLoopState();
+    }
+
+    public void SyncIntegrationsFromSettings() => _integrations.SyncListenersFromSettings();
+
+    public string ExportCs2GsiConfig() => _integrations.ExportCs2GsiConfig();
+
+    public async Task RequestQuitAsync()
+    {
+        try
+        {
+            SaveSettings();
+            if (Settings.TurnOffOnQuit)
+            {
+                await SetAllPowerAsync(false, immediate: true).ConfigureAwait(false);
+            }
+        }
+        catch { }
+
+        QuitRequested?.Invoke();
+    }
+
+    /// <summary>Applies an updated AppSettings snapshot pushed from the isolated UI process.</summary>
+    public void ApplyExternalSettings(AppSettings updated, bool applyRender, bool debounceSave, bool syncIntegrations)
+    {
+        lock (_stateLock)
+        {
+            SettingsStore.CopySettingsInPlace(Settings, updated);
+        }
+
+        if (syncIntegrations)
+        {
+            _integrations.SyncListenersFromSettings();
+        }
+
+        if (applyRender)
+        {
+            NotifySettingsMutated(debounceSave);
+        }
+        else if (debounceSave)
+        {
+            ScheduleDebouncedSave();
+            StateChanged?.Invoke();
+        }
+        else
+        {
+            CancelDebouncedSave();
+            SaveSettings();
+            StateChanged?.Invoke();
+        }
+    }
+
+    public IpcEngineStateDto BuildStateSnapshotDto()
+    {
+        var snaps = GetDeviceSnapshots();
+        lock (_stateLock)
+        {
+            return new IpcEngineStateDto
+            {
+                Settings = Settings,
+                Snapshots = snaps,
+                FocusTimer = FocusTimer,
+                ConnectedDeviceCount = ConnectedDeviceCount,
+                AnyLightOn = AnyLightOn,
+                IsRecordingSequence = IsRecordingSequence,
+                RecordingElapsedSeconds = RecordingElapsedSeconds,
+                HasHardwareLightSensor = HasHardwareLightSensor,
+                IsAlsManualOverridden = IsAlsManualOverridden,
+                LatestAmbientLux = LatestAmbientLux,
+                IsGameModeActive = IsGameModeActive,
+                ActiveGameProcess = ActiveGameProcess,
+                LastCpuPercent = LastCpuPercent,
+                LastRamPercent = LastRamPercent,
+                ActiveCaptureBackend = ActiveCaptureBackend,
+                IsCalibrating = IsCalibrating,
+                IsEcoQosActive = IsEcoQosActive,
+                EngineProcessId = Environment.ProcessId,
+                CaptureProcessId = _captureSource.WorkerProcessId,
+                CaptureRestartCount = _captureSource.WorkerRestartCount,
+                TrayState = _lastTrayState,
+                TrayTooltip = _lastTrayTooltip,
+                AppEventMonitoringEnabled = _appEventMonitoringActive,
+                LastMainNavTag = LastMainNavTag
+            };
+        }
+    }
+
+    public IpcTrayUpdateDto BuildTrayUpdateDto()
+    {
+        var snaps = GetDeviceSnapshots();
+        int conn = snaps.Count(s => s.Status == ConnectionStatus.Connected);
+        string header = conn == 0
+            ? (IsEcoQosActive ? "LumenSync · Offline · Sleeping" : "LumenSync · Offline")
+            : $"LumenSync · {conn} light{(conn > 1 ? "s" : "")} connected";
+
+        lock (_stateLock)
+        {
+            return new IpcTrayUpdateDto
+            {
+                State = _lastTrayState,
+                Tooltip = _lastTrayTooltip,
+                AppEventMonitoringEnabled = _appEventMonitoringActive,
+                Theme = Settings.Theme,
+                Scenes = Settings.Scenes.ToList(),
+                AnyLightConnected = conn > 0,
+                AnyLightOn = AnyLightOn,
+                EcoQosActive = IsEcoQosActive,
+                GameModeActive = IsGameModeActive,
+                ActiveMode = snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected)?.Mode ?? LightingMode.Off,
+                StatusHeader = header
+            };
+        }
     }
 
     public void SetMainWindowVisibility(bool visible)
@@ -179,8 +339,15 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         {
             try
             {
-                // Give unloaded WinUI 3 pages/windows a moment to detach before compacting + trimming
-                await Task.Delay(400, token).ConfigureAwait(false);
+                // Stage 1: give unloaded WinUI 3 pages/windows a moment to detach before compacting + trimming
+                await Task.Delay(450, token).ConfigureAwait(false);
+                if (!IsAnyUiVisible && !token.IsCancellationRequested)
+                {
+                    PowerEfficiencyManager.TrimWorkingSet(compactLoh: true);
+                }
+
+                // Stage 2: catch async XAML / COM / DComp surface teardowns that finish after the first GC
+                await Task.Delay(2200, token).ConfigureAwait(false);
                 if (!IsAnyUiVisible && !token.IsCancellationRequested)
                 {
                     PowerEfficiencyManager.TrimWorkingSet(compactLoh: true);
@@ -205,6 +372,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         Settings.GameMode.ManualEnabled = !Settings.GameMode.ManualEnabled;
         SaveSettings();
         RecordHistory("GameMode", Settings.GameMode.ManualEnabled ? "Game Mode enabled manually" : "Game Mode disabled manually");
+        MarkRenderDirty();
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
     }
@@ -230,7 +398,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         if (sleeping)
         {
             RecordHistory("Lifecycle", "System sleep entered");
-            _audioCapturer.Stop();
+            _captureSource.ReleaseIdleResources();
             if (Settings.TurnOffOnSleepOrLock) TurnAllConnectedOffFireAndForget();
             if (Settings.EnableEcoQosWhenDisconnected) PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true);
         }
@@ -242,13 +410,144 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         }
     }
 
+    public void HandleSystemTimeChanged()
+    {
+        if (_disposed) return;
+        bool quietNow = Settings.QuietHours.IsActiveAt(TimeOnly.FromDateTime(DateTime.Now));
+        if (quietNow != _isQuietHoursActive)
+        {
+            _isQuietHoursActive = quietNow;
+            MarkRenderDirty();
+            _ = ApplyAllStaticStatesAsync();
+        }
+        bool pausedByPower = _isSleeping || (_isLocked && Settings.TurnOffOnLock) || (_isDisplayOff && Settings.TurnOffOnDisplaySleep);
+        ArmNextScheduleTimer(ConnectedDeviceCount > 0, pausedByPower);
+    }
+
+    public void HandlePowerStatusChanged()
+    {
+        if (_disposed) return;
+        WakeRenderLoop();
+    }
+
+    /// <summary>
+    /// OS event-driven foreground / launched window callback (from SetWinEventHook + RegisterShellHookWindow).
+    /// Replaces continuous 1 Hz polling for both Game Mode detection and App Scene Rules.
+    /// </summary>
+    public void HandleForegroundOrAppEvent(IntPtr hwnd, bool isLaunchOrFullscreen)
+    {
+        if (_disposed || _isSleeping) return;
+        if (ConnectedDeviceCount == 0) return;
+
+        // Coalesce bursty window events on the Win32 message thread before dispatching to ThreadPool
+        Volatile.Write(ref _pendingForegroundHwnd, hwnd);
+        if (isLaunchOrFullscreen)
+        {
+            Interlocked.Exchange(ref _pendingForegroundLaunchFlag, 1);
+        }
+        if (Interlocked.Exchange(ref _foregroundEvalQueued, 1) == 0)
+        {
+            ThreadPool.QueueUserWorkItem(static state => ((LumenSyncEngine)state!).ProcessPendingForegroundEvent(), this);
+        }
+    }
+
+    private void ProcessPendingForegroundEvent()
+    {
+        try
+        {
+            IntPtr hwnd = Volatile.Read(ref _pendingForegroundHwnd);
+            bool isLaunch = Interlocked.Exchange(ref _pendingForegroundLaunchFlag, 0) != 0;
+            Interlocked.Exchange(ref _foregroundEvalQueued, 0);
+
+            if (_disposed || _isSleeping || ConnectedDeviceCount == 0) return;
+            EvaluateForegroundAndGameState(hwnd, isLaunch);
+        }
+        catch { }
+    }
+
+    private void OnDelayedGameCheckFired(object? _)
+    {
+        if (_disposed || _isSleeping || ConnectedDeviceCount == 0) return;
+        EvaluateForegroundAndGameState(IntPtr.Zero, allowDelayedRecheck: false);
+    }
+
+    private void EvaluateForegroundAndGameState(IntPtr hwnd, bool allowDelayedRecheck)
+    {
+        bool anyOn = AnyLightOn;
+        bool hasAppRules;
+        GameModeActivationPolicy gamePolicy;
+        lock (_stateLock)
+        {
+            hasAppRules = Settings.AppRules.Any(r => r.Enabled);
+            gamePolicy = Settings.GameMode.ActivationPolicy;
+        }
+
+        // 1. App Scene Rules (triggered immediately on foreground app change / launch)
+        string? proc = null;
+        if (hasAppRules)
+        {
+            proc = hwnd != IntPtr.Zero
+                ? AmbientAndAppWatcher.GetProcessNameForWindow(hwnd)
+                : AmbientAndAppWatcher.GetForegroundProcessName();
+
+            if (!string.IsNullOrWhiteSpace(proc) && !proc.Equals(_lastForegroundProc, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastForegroundProc = proc;
+                AppSceneRule? matched;
+                lock (_stateLock)
+                {
+                    matched = Settings.AppRules.FirstOrDefault(r =>
+                        r.Enabled && !string.IsNullOrWhiteSpace(r.ProcessName) &&
+                        proc.Equals(r.ProcessName, StringComparison.OrdinalIgnoreCase));
+                }
+                if (matched is not null)
+                {
+                    _ = ApplySceneAsync(matched.SceneId, matched.TargetDeviceId, allowCaptureModes: true);
+                }
+            }
+        }
+
+        // 2. Game Mode auto-detection (event-driven: only runs on focus/launch/rude-fullscreen OS events)
+        if (anyOn && gamePolicy != GameModeActivationPolicy.ManualOnly)
+        {
+            bool wasGame = _autoGameDetected;
+            bool isGameNow = _telemetryWatcher.IsGameCurrentlyFocused(Settings.GameMode, hwnd, out string? detectedProc);
+            _autoGameDetected = isGameNow;
+            _detectedGameProc = isGameNow ? detectedProc : null;
+
+            if (isGameNow != wasGame)
+            {
+                RecordHistory("GameMode", isGameNow ? $"Auto-engaged Game Mode ({detectedProc})" : "Exited auto Game Mode");
+                EvaluatePowerAndLoopState();
+                StateChanged?.Invoke();
+            }
+            else if (!isGameNow && allowDelayedRecheck && SystemTelemetryWatcher.IsPotentialGameProcess(detectedProc ?? proc))
+            {
+                // Some games spawn a windowed splash/loading screen first and enter borderless fullscreen ~1-2s later:
+                // schedule ONE single one-shot recheck instead of background polling.
+                try { _delayedGameCheckTimer.Change(2500, Timeout.Infinite); } catch { }
+            }
+        }
+        else if (_autoGameDetected || _detectedGameProc is not null)
+        {
+            bool wasGame = _autoGameDetected;
+            _autoGameDetected = false;
+            _detectedGameProc = null;
+            if (wasGame)
+            {
+                EvaluatePowerAndLoopState();
+                StateChanged?.Invoke();
+            }
+        }
+    }
+
     public void HandleDisplaySleep(bool displayOff)
     {
         _isDisplayOff = displayOff;
         if (displayOff && Settings.TurnOffOnDisplaySleep)
         {
             RecordHistory("Lifecycle", "Display powered off — pausing lights");
-            _audioCapturer.Stop();
+            _captureSource.ReleaseIdleResources();
             TurnAllConnectedOffFireAndForget();
             EvaluatePowerAndLoopState();
         }
@@ -264,7 +563,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         if (locked && Settings.TurnOffOnLock)
         {
             RecordHistory("Lifecycle", "Session locked — turning lights off");
-            _audioCapturer.Stop();
+            _captureSource.ReleaseIdleResources();
             TurnAllConnectedOffFireAndForget();
             EvaluatePowerAndLoopState();
         }
@@ -506,8 +805,9 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public void StartStripCalibration(string deviceId)
     {
         _calibratingDeviceId = deviceId;
-        _calibrationExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        ArmCalibrationSafetyTimeout();
         RecordHistory("Calibration", "Started guided strip calibration");
+        EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
     }
 
@@ -518,7 +818,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         if (cfg is null) return;
 
         _calibratingDeviceId = deviceId;
-        _calibrationExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        ArmCalibrationSafetyTimeout();
 
         int n = Math.Clamp(totalLeds, 1, 127);
         var logical = new RgbColor[n];
@@ -539,7 +839,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     {
         if (!_transports.TryGetValue(deviceId, out var tr) || tr.Status != ConnectionStatus.Connected) return;
         _calibratingDeviceId = deviceId;
-        _calibrationExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        ArmCalibrationSafetyTimeout();
 
         int n = Math.Clamp(totalLeds, 1, 127);
         var positions = DeviceCalibration.ComputeStripPositions(n, sides, 16f / 9f);
@@ -565,12 +865,28 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public async Task EndStripCalibrationAsync(bool restoreLighting)
     {
         _calibratingDeviceId = null;
+        try { _calibrationTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
         if (restoreLighting)
         {
             await ApplyAllStaticStatesAsync().ConfigureAwait(false);
         }
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
+    }
+
+    private void ArmCalibrationSafetyTimeout()
+    {
+        _calibrationExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
+        try { _calibrationTimer.Change(TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan); } catch { }
+    }
+
+    private void OnCalibrationTimeoutFired(object? _)
+    {
+        if (_disposed || _calibratingDeviceId is null) return;
+        if (DateTimeOffset.UtcNow >= _calibrationExpiresAt)
+        {
+            _ = EndStripCalibrationAsync(restoreLighting: true);
+        }
     }
 
     /// <summary>Sends an unmapped raw RGB test color to ELK-BLEDOM for the 5-second RGB Pin-Order Wizard.</summary>
@@ -801,6 +1117,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         }
         _syncDelayBuffers.TryRemove(deviceId, out _);
         SaveSettings();
+        MarkRenderDirty();
         _ = ApplyAllStaticStatesAsync();
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
@@ -849,6 +1166,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             Settings.SyncGroups.RemoveAll(g => g.Id == groupId);
         }
         SaveSettings();
+        MarkRenderDirty();
         _ = ApplyAllStaticStatesAsync();
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
@@ -874,6 +1192,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         }
         SaveSettings();
         RecordHistory("Power", on ? "All lights started" : "All lights stopped");
+        MarkRenderDirty();
         await ApplyAllStaticStatesAsync(immediate).ConfigureAwait(false);
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
@@ -890,6 +1209,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             if (on && cfg.ReleasedForHandoff) cfg.ReleasedForHandoff = false;
         }
         SaveSettings();
+        MarkRenderDirty();
         if (_transports.TryGetValue(deviceId, out var transport) && transport.Status == ConnectionStatus.Connected)
         {
             await PushStaticStateForDeviceAsync(cfg, transport).ConfigureAwait(false);
@@ -911,6 +1231,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         }
         SaveSettings();
         RecordHistory("Mode", $"{cfg.Name} -> {mode}");
+        MarkRenderDirty();
         if (_transports.TryGetValue(deviceId, out var transport) && transport.Status == ConnectionStatus.Connected)
         {
             await PushStaticStateForDeviceAsync(cfg, transport).ConfigureAwait(false);
@@ -937,6 +1258,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
         }
         SaveSettings();
+        MarkRenderDirty();
         await ApplyAllStaticStatesAsync().ConfigureAwait(false);
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
@@ -982,6 +1304,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
         SaveSettings();
         RecordHistory("Scene", $"Applied scene '{scene.Name}'");
+        MarkRenderDirty();
         await ApplyAllStaticStatesAsync().ConfigureAwait(false);
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
@@ -989,7 +1312,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
     public void TriggerTemporaryCue(RgbColor color, int durationMs, ZoneSelectionKind zone = ZoneSelectionKind.All, string reason = "")
     {
-        if (Settings.QuietHours.SuppressTemporaryCues && Settings.QuietHours.IsActiveAt(TimeOnly.FromDateTime(DateTime.Now)))
+        if (Settings.QuietHours.SuppressTemporaryCues && _isQuietHoursActive)
             return;
 
         lock (_stateLock)
@@ -1002,6 +1325,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 Reason = reason
             });
         }
+        MarkRenderDirty();
         EvaluatePowerAndLoopState();
     }
 
@@ -1016,6 +1340,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             CancelDebouncedSave();
             SaveSettings();
         }
+        MarkRenderDirty();
         _ = ApplyAllStaticStatesAsync();
         EvaluatePowerAndLoopState();
         StateChanged?.Invoke();
@@ -1063,6 +1388,11 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         {
             SettingsStore.Save(Settings);
         }
+        if (!_disposed)
+        {
+            bool pausedByPower = _isSleeping || (_isLocked && Settings.TurnOffOnLock) || (_isDisplayOff && Settings.TurnOffOnDisplaySleep);
+            ArmNextScheduleTimer(ConnectedDeviceCount > 0, pausedByPower);
+        }
     }
 
     public void RecordHistory(string category, string summary)
@@ -1103,10 +1433,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         _isRecordingSequence = false;
         _activeRecording.DurationSeconds = Math.Min(RgbSequenceRecording.MaxDurationSeconds, _clock.Elapsed.TotalSeconds - _recordingStartSec);
 
-        Directory.CreateDirectory(SettingsStore.SequencesDirectory);
-        string safeName = $"seq_{DateTime.Now:yyyyMMdd_HHmmss}.json";
-        string path = Path.Combine(SettingsStore.SequencesDirectory, safeName);
-        File.WriteAllText(path, JsonSerializer.Serialize(_activeRecording, LumenSyncJsonContext.Default.RgbSequenceRecording));
+        string path = SettingsStore.SaveSequenceRecording(_activeRecording);
         _loadedSequences[path] = _activeRecording;
         _activeRecording = null;
         StateChanged?.Invoke();
@@ -1116,7 +1443,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     public List<string> ListSavedSequenceFiles()
     {
         if (!Directory.Exists(SettingsStore.SequencesDirectory)) return new List<string>();
-        return Directory.GetFiles(SettingsStore.SequencesDirectory, "*.json")
+        return Directory.EnumerateFiles(SettingsStore.SequencesDirectory)
+            .Where(f => f.EndsWith(".lseq.gz", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(File.GetLastWriteTimeUtc)
             .ToList();
     }
@@ -1172,8 +1500,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                 var (power, mode, bright, _) = ResolveEffectiveTarget(cfg);
                 var telemetry = tr?.Telemetry ?? new ConnectionTelemetry();
-                telemetry.CaptureBackend = _screenSampler.ActiveBackendName;
-                telemetry.AudioEndpoint = _audioCapturer.IsRunning ? "WASAPI Active" : "Idle";
+                telemetry.CaptureBackend = _captureSource.ActiveBackendName;
+                telemetry.AudioEndpoint = _captureSource.IsAudioRunning ? "WASAPI Active" : "Idle";
 
                 list.Add(new LightDeviceSnapshot
                 {
@@ -1258,23 +1586,45 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         return start[mapped];
     }
 
+    private static bool IsDynamicMode(LightingMode mode) =>
+        mode is LightingMode.Screen or LightingMode.Music or LightingMode.Blend
+            or LightingMode.Effects or LightingMode.Studio or LightingMode.Replay
+            or LightingMode.Circadian or LightingMode.PcLoad or LightingMode.Nightlight;
+
     private void EvaluatePowerAndLoopState()
     {
         int connected = ConnectedDeviceCount;
         bool anyOn = AnyLightOn;
         bool pausedByPower = _isSleeping || (_isLocked && Settings.TurnOffOnLock) || (_isDisplayOff && Settings.TurnOffOnDisplaySleep);
 
+        if (!anyOn || pausedByPower)
+        {
+            _autoGameDetected = false;
+            _detectedGameProc = null;
+            try { _delayedGameCheckTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        }
+
         bool needsDynamicLoop = !_transitions.IsEmpty;
-        bool needsRoutinesTick = false;
+        bool needsRoutinesTick;
+        bool needsAppHooks;
+        bool autoGameMonitoringActive;
 
         lock (_stateLock)
         {
-            needsRoutinesTick = Settings.Schedules.Any(s => s.Enabled)
-                             || Settings.AppRules.Any(r => r.Enabled)
-                             || Settings.AmbientSensor.Enabled
-                             || Settings.GameMode.ActivationPolicy != GameModeActivationPolicy.ManualOnly
-                             || FocusTimer.IsRunning
-                             || _activeCues.Count > 0;
+            if (_activeCues.Count > 0)
+            {
+                needsDynamicLoop = true;
+            }
+
+            // Weekday Schedules, Quiet Hours, Calibration timeout, Game Mode, and App Rules are all
+            // OS event-driven / exact one-shot timer driven -> ZERO background polling!
+            // Only an actively ticking Focus countdown or enabled Ambient Light Sensor needs periodic ticks.
+            needsRoutinesTick = FocusTimer.IsRunning
+                             || (anyOn && Settings.AmbientSensor.Enabled);
+
+            bool hasAppRules = Settings.AppRules.Any(r => r.Enabled);
+            autoGameMonitoringActive = !pausedByPower && connected > 0 && anyOn && Settings.GameMode.ActivationPolicy != GameModeActivationPolicy.ManualOnly;
+            needsAppHooks = !pausedByPower && connected > 0 && (hasAppRules || autoGameMonitoringActive);
 
             if (!needsDynamicLoop)
             {
@@ -1285,9 +1635,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                         continue;
 
                     var (power, mode, _, _) = ResolveEffectiveTarget(cfg);
-                    if (power && mode is LightingMode.Screen or LightingMode.Music or LightingMode.Blend
-                        or LightingMode.Effects or LightingMode.Studio or LightingMode.Replay
-                        or LightingMode.Circadian or LightingMode.PcLoad or LightingMode.Nightlight)
+                    if (power && IsDynamicMode(mode))
                     {
                         needsDynamicLoop = true;
                         break;
@@ -1296,30 +1644,53 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
         }
 
+        // Toggle OS foreground/launch hooks (unhooked completely when sleeping/offline or unused!)
+        if (needsAppHooks != _appEventMonitoringActive)
+        {
+            _appEventMonitoringActive = needsAppHooks;
+            AppEventMonitoringChanged?.Invoke(needsAppHooks);
+        }
+
+        // If auto game monitoring just became active (e.g., lights turned on while a game is already running), check once immediately
+        if (autoGameMonitoringActive && !_wasAutoGameMonitoringActive)
+        {
+            _wasAutoGameMonitoringActive = true;
+            ThreadPool.QueueUserWorkItem(static state => ((LumenSyncEngine)state!).EvaluateForegroundAndGameState(IntPtr.Zero, allowDelayedRecheck: false), this);
+        }
+        else if (!autoGameMonitoringActive)
+        {
+            _wasAutoGameMonitoringActive = false;
+        }
+
+        // Arm/disarm single exact-time one-shot OS timer for Weekday Schedules & Quiet Hours
+        ArmNextScheduleTimer(connected > 0, pausedByPower);
+
+        bool shouldUseEcoQos = Settings.EnableEcoQosWhenDisconnected && (connected == 0 || pausedByPower || (!needsDynamicLoop && !IsAnyUiVisible));
+        PowerEfficiencyManager.SetEfficiencyMode(shouldUseEcoQos, dropPriorityToIdle: shouldUseEcoQos && !IsAnyUiVisible);
+
         TrayVisualState trayState;
         string tooltip;
         if (connected == 0)
         {
             trayState = TrayVisualState.Disconnected;
             tooltip = Settings.EnableEcoQosWhenDisconnected
-                ? "LumenSync — Disconnected (Efficiency Mode)"
-                : "LumenSync — No lights connected";
+                ? "LumenSync · Offline · Sleeping"
+                : "LumenSync · Offline";
         }
         else if (!anyOn)
         {
             trayState = TrayVisualState.ConnectedStandby;
-            tooltip = $"LumenSync — {connected} light{(connected > 1 ? "s" : "")} in standby";
+            tooltip = $"LumenSync · {connected} light{(connected > 1 ? "s" : "")} in standby";
         }
         else
         {
             trayState = TrayVisualState.ConnectedActive;
             string gm = IsGameModeActive ? " · Game Mode" : "";
-            tooltip = $"LumenSync — {connected} light{(connected > 1 ? "s" : "")} active{gm}";
+            tooltip = $"LumenSync · {connected} light{(connected > 1 ? "s" : "")} active{gm}";
         }
+        _lastTrayState = trayState;
+        _lastTrayTooltip = tooltip;
         TrayVisualStateChanged?.Invoke(trayState, tooltip);
-
-        bool shouldUseEcoQos = Settings.EnableEcoQosWhenDisconnected && (connected == 0 || pausedByPower || (!needsDynamicLoop && !IsAnyUiVisible));
-        PowerEfficiencyManager.SetEfficiencyMode(shouldUseEcoQos, dropPriorityToIdle: shouldUseEcoQos && !IsAnyUiVisible);
 
         bool shouldRunLoop = !pausedByPower && connected > 0 && (needsDynamicLoop || needsRoutinesTick);
         if (shouldRunLoop)
@@ -1329,12 +1700,118 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         else
         {
             StopRenderLoop();
-            _audioCapturer.Stop();
-            if (_screenSampler.HasActiveResources)
+            if (_captureSource.HasActiveResources)
             {
-                _screenSampler.ReleaseIdleResources();
+                _captureSource.ReleaseIdleResources();
+            }
+            ReleaseIdleEngineCaches(disconnected: connected == 0);
+            if (connected == 0 && !IsAnyUiVisible && Settings.TrimMemoryInTray)
+            {
+                RequestBackgroundMemoryTrim();
             }
         }
+    }
+
+    private void ReleaseIdleEngineCaches(bool disconnected)
+    {
+        _loadedSequences.Clear();
+        _cachedScreenStrips.Clear();
+        _syncDelayBuffers.Clear();
+        if (disconnected)
+        {
+            _smoothers.Clear();
+            _prevColors.Clear();
+            _deviceFps.Clear();
+            _lastFrameTicks.Clear();
+            _nightlightStartSec.Clear();
+        }
+    }
+
+    private void ArmNextScheduleTimer(bool activeConnection, bool pausedByPower)
+    {
+        if (_disposed) return;
+
+        DateTime now = DateTime.Now;
+        _isQuietHoursActive = Settings.QuietHours.IsActiveAt(TimeOnly.FromDateTime(now));
+
+        if (!activeConnection || pausedByPower)
+        {
+            try { _scheduleTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+            return;
+        }
+
+        DateTime? nextWake;
+        lock (_stateLock)
+        {
+            nextWake = SchedulePlanner.GetNextWakeTime(Settings.Schedules, Settings.QuietHours, now, _lastScheduleCheckMinute);
+        }
+
+        if (!nextWake.HasValue)
+        {
+            try { _scheduleTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+            return;
+        }
+
+        double rawMs = (nextWake.Value - DateTime.Now).TotalMilliseconds;
+        // Clamp to 1 day max so multi-day spans still stay DST-safe with zero minute-by-minute polling
+        long delayMs = Math.Clamp((long)Math.Ceiling(rawMs) + 50, 50, (long)TimeSpan.FromDays(1).TotalMilliseconds);
+        try { _scheduleTimer.Change(delayMs, Timeout.Infinite); } catch { }
+    }
+
+    private void OnScheduleTimerFired(object? _)
+    {
+        if (_disposed || _isSleeping || ConnectedDeviceCount == 0) return;
+
+        DateTime now = DateTime.Now;
+        List<ScheduleRule>? due = null;
+        bool quietChanged = false;
+
+        lock (_stateLock)
+        {
+            bool newMinute = now.Date != _lastScheduleCheckMinute.Date
+                          || now.Hour != _lastScheduleCheckMinute.Hour
+                          || now.Minute != _lastScheduleCheckMinute.Minute;
+            if (newMinute)
+            {
+                var matched = SchedulePlanner.GetDueRules(Settings.Schedules, now);
+                if (matched.Count > 0)
+                {
+                    _lastScheduleCheckMinute = now;
+                    due = matched;
+                }
+            }
+
+            bool quietNow = Settings.QuietHours.IsActiveAt(TimeOnly.FromDateTime(now));
+            if (quietNow != _isQuietHoursActive)
+            {
+                _isQuietHoursActive = quietNow;
+                quietChanged = true;
+            }
+        }
+
+        if (due is not null)
+        {
+            foreach (var rule in due)
+            {
+                if (rule.TurnOffInstead)
+                {
+                    _ = rule.TargetDeviceId is null ? SetAllPowerAsync(false) : SetDevicePowerAsync(rule.TargetDeviceId, false);
+                }
+                else if (!string.IsNullOrWhiteSpace(rule.SceneId))
+                {
+                    _ = ApplySceneAsync(rule.SceneId, rule.TargetDeviceId, allowCaptureModes: false);
+                }
+            }
+        }
+
+        if (quietChanged)
+        {
+            MarkRenderDirty();
+            _ = ApplyAllStaticStatesAsync();
+        }
+
+        bool pausedByPower = _isSleeping || (_isLocked && Settings.TurnOffOnLock) || (_isDisplayOff && Settings.TurnOffOnDisplaySleep);
+        ArmNextScheduleTimer(ConnectedDeviceCount > 0, pausedByPower);
     }
 
     private (bool PowerOn, LightingMode Mode, int Brightness, ModeTuningSet Tuning) ResolveEffectiveTarget(LightDeviceConfig cfg)
@@ -1462,26 +1939,62 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
     private void EnsureRenderLoopStarted()
     {
-        if (_renderTask is { IsCompleted: false }) return;
-        _loopCts = new CancellationTokenSource();
-        var token = _loopCts.Token;
-        _renderTask = Task.Run(() => RenderLoopAsync(token), token);
+        lock (_loopLock)
+        {
+            if (_disposed) return;
+            if (_renderTask is { IsCompleted: false })
+            {
+                WakeRenderLoop();
+                return;
+            }
+            _loopCts = new CancellationTokenSource();
+            var token = _loopCts.Token;
+            _renderTask = Task.Run(() => RenderLoopAsync(token), token);
+        }
+    }
+
+    private void MarkRenderDirty()
+    {
+        Interlocked.Increment(ref _renderSettingsVersion);
+        WakeRenderLoop();
+    }
+
+    private void WakeRenderLoop()
+    {
+        if (_disposed || _loopWakeSignal.CurrentCount > 0) return;
+        try { _loopWakeSignal.Release(); }
+        catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task WaitForLoopDelayOrWakeAsync(int delayMs, CancellationToken ct)
+    {
+        try
+        {
+            await _loopWakeSignal.WaitAsync(delayMs, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
     }
 
     private void StopRenderLoop()
     {
-        if (_loopCts is not null)
+        CancellationTokenSource? cts;
+        lock (_loopLock)
         {
-            try { _loopCts.Cancel(); } catch { }
-            _loopCts.Dispose();
+            cts = _loopCts;
             _loopCts = null;
             _renderTask = null;
+        }
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
         }
     }
 
     private async Task RenderLoopAsync(CancellationToken ct)
     {
-        var audioSamples = new float[AudioFftAnalyzer.FftSize];
         var active = new List<(LightDeviceConfig Cfg, ILightDeviceTransport Tr, bool Power, LightingMode Mode, int Bright, ModeTuningSet Tuning)>(8);
         var groupAverages = new Dictionary<string, RgbColor>(4);
         var groupMinOffsetMs = new Dictionary<string, int>(4);
@@ -1494,7 +2007,15 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         var cueZone = new StudioZone();
         double lastLoopSec = _clock.Elapsed.TotalSeconds;
         double lastScreenCaptureSec = -10.0;
+        double lastScreenChangeSec = lastLoopSec;
+        long screenFrameSeq = 0;
+        long lastSettingsVersion = Volatile.Read(ref _renderSettingsVersion);
+        bool allSmoothersSettled = false;
         SampledScreenGrid? cachedScreenGrid = null;
+        AudioAnalysisFrame? cachedAudioFrame = null;
+        bool lastAudioSilent = true;
+        bool lastAudioSettledSilent = true;
+        double lastAudioSilenceSec = 0.0;
         long lastPreviewPush = 0;
 
         while (!ct.IsCancellationRequested)
@@ -1503,22 +2024,15 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             double dt = Math.Clamp(nowSec - lastLoopSec, 0.005, 0.25);
             lastLoopSec = nowSec;
 
-            // Calibration 5-minute unattended safety timeout (DynamicLight parity)
-            if (_calibratingDeviceId is not null && DateTimeOffset.UtcNow >= _calibrationExpiresAt)
-            {
-                await EndStripCalibrationAsync(restoreLighting: true).ConfigureAwait(false);
-            }
-
-            if ((DateTime.UtcNow - _lastRoutineTick).TotalSeconds >= 1.0)
-            {
-                _lastRoutineTick = DateTime.UtcNow;
-                TickRoutinesAndSensors(1.0);
-            }
-
             active.Clear();
+            bool anyOn = false;
+            bool anyDynamicDevice = false;
             bool anyScreen = false;
             bool anyAudio = false;
             bool anyPcLoad = false;
+            bool anyOtherContinuousMode = false;
+            bool anyTimeAnimatedMusic = false;
+            bool anyScreenSmoothingEnabled = false;
             AudioInputSource audioSrc = AudioInputSource.SystemLoopback;
             ScreenModeSettings? primaryScreenSettings = null;
             MusicModeSettings? primaryMusicSettings = null;
@@ -1534,28 +2048,87 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     var t = ResolveEffectiveTarget(cfg);
                     active.Add((cfg, tr, t.PowerOn, t.Mode, t.Brightness, t.Tuning));
 
-                    if (!t.PowerOn) continue;
+                    if (!t.PowerOn || t.Mode == LightingMode.Off) continue;
+                    anyOn = true;
+                    if (IsDynamicMode(t.Mode)) anyDynamicDevice = true;
+
                     if (t.Mode is LightingMode.Screen or LightingMode.Blend)
                     {
                         anyScreen = true;
                         primaryScreenSettings ??= t.Tuning.Screen;
                         targetFps = Math.Max(targetFps, Math.Clamp(t.Tuning.Screen.TargetFps, 10, 60));
+                        if (t.Tuning.Screen.Smoothing > 0.01) anyScreenSmoothingEnabled = true;
                     }
                     if (t.Mode is LightingMode.Music or LightingMode.Blend)
                     {
                         anyAudio = true;
                         audioSrc = t.Tuning.Music.AudioSource;
                         primaryMusicSettings ??= t.Tuning.Music;
+                        if (AudioFftAnalyzer.IsTimeAnimatedWhenSilent(t.Tuning.Music))
+                        {
+                            anyTimeAnimatedMusic = true;
+                        }
                     }
                     if (t.Mode == LightingMode.PcLoad) anyPcLoad = true;
+                    if (t.Mode is LightingMode.Effects or LightingMode.Studio or LightingMode.Replay
+                        or LightingMode.Circadian or LightingMode.PcLoad or LightingMode.Nightlight)
+                    {
+                        anyOtherContinuousMode = true;
+                    }
                 }
             }
 
-            if (active.Count == 0)
+            if ((FocusTimer.IsRunning || (anyOn && Settings.AmbientSensor.Enabled))
+                && (DateTime.UtcNow - _lastRoutineTick).TotalSeconds >= 1.0)
             {
-                await Task.Delay(250, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                _lastRoutineTick = DateTime.UtcNow;
+                TickPeriodicRoutines(1.0, anyOn);
+            }
+
+            TemporaryColorCue? activeCue = null;
+            bool cueExpiredToEmpty = false;
+            lock (_stateLock)
+            {
+                var utcNow = DateTimeOffset.UtcNow;
+                int removedCues = _activeCues.RemoveAll(c => c.ExpiresAt <= utcNow);
+                cueExpiredToEmpty = removedCues > 0 && _activeCues.Count == 0;
+                activeCue = _activeCues.Count > 0 ? _activeCues[^1] : null;
+            }
+
+            bool needsHighRateRender = active.Count > 0 && (anyDynamicDevice || !_transitions.IsEmpty || activeCue is not null);
+            if (!needsHighRateRender)
+            {
+                cachedScreenGrid = null;
+                cachedAudioFrame = null;
+                _cachedScreenStrips.Clear();
+                allSmoothersSettled = false;
+                if (_captureSource.HasActiveResources)
+                {
+                    _captureSource.ReleaseIdleResources();
+                }
+                if (cueExpiredToEmpty)
+                {
+                    await ApplyAllStaticStatesAsync(immediate: true).ConfigureAwait(false);
+                    EvaluatePowerAndLoopState();
+                    if (ct.IsCancellationRequested) break;
+                }
+
+                // Focus timer / ALS periodic tick only (1 Hz when FocusTimer running, 2 Hz/0.5 Hz when ALS-only)
+                double tickPeriodSec = FocusTimer.IsRunning ? 1.0 : 2.0;
+                double sinceTickSec = (DateTime.UtcNow - _lastRoutineTick).TotalSeconds;
+                int routineSleepMs = Math.Clamp((int)Math.Ceiling((tickPeriodSec - sinceTickSec) * 1000.0), 50, (int)(tickPeriodSec * 1000));
+                await WaitForLoopDelayOrWakeAsync(routineSleepMs, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) break;
                 continue;
+            }
+
+            long curSettingsVersion = Volatile.Read(ref _renderSettingsVersion);
+            bool settingsDirty = curSettingsVersion != lastSettingsVersion;
+            if (settingsDirty)
+            {
+                lastSettingsVersion = curSettingsVersion;
+                allSmoothersSettled = false;
+                lastScreenChangeSec = nowSec;
             }
 
             bool gameMode = IsGameModeActive;
@@ -1570,10 +2143,33 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 captureFps = Math.Min(captureFps, 20);
             }
 
-            // Decouple LED interpolation rate (55-60 FPS on AC, 30 FPS on battery) from screen capture FPS
-            // so smooth spring color transitions glide effortlessly with zero stepping or extra capture CPU cost!
-            int renderFps = Math.Max(captureFps, onBattery ? 30 : 55);
-            if (!_transitions.IsEmpty && !onBattery)
+            // Adaptive render FPS:
+            // - Keep Game Mode ultra-light (cap interpolation at 40 FPS, or match captureFps when smoothing is off)
+            // - Avoid oversampling Screen mode when smoothing is disabled (zero visual gain, wasted CPU/USB)
+            // - On AC non-game with smoothers/effects, smoothly interpolate up to 50 FPS (30 FPS on battery)
+            int renderFps;
+            if (anyScreen && !anyAudio && !anyOtherContinuousMode && _transitions.IsEmpty && activeCue is null && !anyScreenSmoothingEnabled)
+            {
+                renderFps = captureFps;
+            }
+            else if (gameMode)
+            {
+                renderFps = Math.Clamp(Math.Max(captureFps, 30), 20, 40);
+            }
+            else if (onBattery)
+            {
+                renderFps = Math.Max(captureFps, 28);
+            }
+            else if (anyAudio && !anyScreen && !anyOtherContinuousMode && _transitions.IsEmpty)
+            {
+                // Music-only: 40 FPS gives crisp beat response while cutting FFT/HID overhead vs 55 FPS
+                renderFps = 40;
+            }
+            else
+            {
+                renderFps = Math.Max(captureFps, 50);
+            }
+            if (!_transitions.IsEmpty && !onBattery && !gameMode)
             {
                 renderFps = Math.Max(renderFps, 55);
             }
@@ -1583,44 +2179,97 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 _telemetryWatcher.SampleSystemLoad();
             }
 
+            bool screenFrameChanged = false;
             SampledScreenGrid? screenGrid = null;
+            AudioAnalysisFrame? audioFrame = null;
+            bool audioSettledSilent = true;
+
+            bool wantScreenSampleNow = false;
             if (anyScreen && primaryScreenSettings is not null)
             {
-                double captureInterval = 1.0 / Math.Max(10, captureFps);
-                if (cachedScreenGrid is null || (nowSec - lastScreenCaptureSec) >= captureInterval - 0.002)
+                double staticSec = Math.Max(0.0, nowSec - lastScreenChangeSec);
+                double captureInterval;
+                if (settingsDirty || !_transitions.IsEmpty || staticSec < 1.0)
                 {
-                    cachedScreenGrid = _screenSampler.Capture(primaryScreenSettings, preferDxgi: Settings.GameMode.PreferDxgiCapture || gameMode);
-                    lastScreenCaptureSec = nowSec;
+                    captureInterval = 1.0 / Math.Max(10, captureFps);
                 }
-                screenGrid = cachedScreenGrid;
+                else if (!allSmoothersSettled || staticSec < 3.0)
+                {
+                    // Early static / settling: ease capture polling down to ~8 Hz while smoothers finish gliding
+                    captureInterval = 0.125;
+                }
+                else
+                {
+                    // Static screen idle backoff: 4 Hz on AC, 3 Hz on battery (0ms non-blocking DXGI check)
+                    captureInterval = onBattery ? 0.333 : 0.250;
+                }
+
+                wantScreenSampleNow = cachedScreenGrid is null || settingsDirty || (nowSec - lastScreenCaptureSec) >= captureInterval - 0.002;
             }
             else
             {
                 cachedScreenGrid = null;
-                if (_screenSampler.HasActiveResources)
+                if (_cachedScreenStrips.Count > 0) _cachedScreenStrips.Clear();
+            }
+
+            if (wantScreenSampleNow || (anyAudio && primaryMusicSettings is not null))
+            {
+                double fftInterval = onBattery ? (1.0 / 24.0) : (gameMode ? (1.0 / 30.0) : (1.0 / 35.0));
+                bool ecoHint = !anyAudio && (nowSec - lastScreenChangeSec) >= 3.0;
+                var sampleRes = _captureSource.Sample(
+                    needScreen: wantScreenSampleNow,
+                    screenSettings: primaryScreenSettings,
+                    preferDxgi: Settings.GameMode.PreferDxgiCapture || gameMode,
+                    needAudio: anyAudio && primaryMusicSettings is not null,
+                    audioSource: audioSrc,
+                    musicSettings: primaryMusicSettings,
+                    fftIntervalSec: fftInterval,
+                    settingsDirty: settingsDirty,
+                    ecoHint: ecoHint);
+
+                if (wantScreenSampleNow)
                 {
-                    _screenSampler.ReleaseIdleResources();
+                    cachedScreenGrid = sampleRes.ScreenGrid;
+                    screenFrameChanged = sampleRes.ScreenChanged;
+                    lastScreenCaptureSec = nowSec;
+                    if (screenFrameChanged || settingsDirty)
+                    {
+                        screenFrameSeq++;
+                    }
+                    if (screenFrameChanged)
+                    {
+                        lastScreenChangeSec = nowSec;
+                        allSmoothersSettled = false;
+                    }
+                }
+
+                if (anyAudio && primaryMusicSettings is not null)
+                {
+                    cachedAudioFrame = sampleRes.AudioFrame;
+                    audioFrame = cachedAudioFrame;
+                    lastAudioSilent = sampleRes.AudioSilent;
+                    lastAudioSettledSilent = sampleRes.AudioSettledSilent;
+                    lastAudioSilenceSec = sampleRes.AudioSilenceDurationSeconds;
+                    audioSettledSilent = lastAudioSettledSilent;
+                    if (!audioSettledSilent)
+                    {
+                        allSmoothersSettled = false;
+                    }
+                }
+                else
+                {
+                    cachedAudioFrame = null;
                 }
             }
-
-            AudioAnalysisFrame? audioFrame = null;
-            if (anyAudio && primaryMusicSettings is not null)
+            else if (!anyScreen && !anyAudio && _captureSource.HasActiveResources)
             {
-                _audioCapturer.EnsureStarted(audioSrc);
-                _audioCapturer.CopyLatestMonoSamples(audioSamples);
-                audioFrame = _fftAnalyzer.Analyze(audioSamples, _audioCapturer.SampleRate, primaryMusicSettings);
-            }
-            else if (_audioCapturer.IsRunning)
-            {
-                _audioCapturer.Stop();
+                cachedAudioFrame = null;
+                _captureSource.ReleaseIdleResources();
             }
 
-            TemporaryColorCue? activeCue = null;
-            lock (_stateLock)
+            if (anyScreen)
             {
-                var utcNow = DateTimeOffset.UtcNow;
-                _activeCues.RemoveAll(c => c.ExpiresAt <= utcNow);
-                activeCue = _activeCues.Count > 0 ? _activeCues[^1] : null;
+                screenGrid = cachedScreenGrid;
             }
 
             groupAverages.Clear();
@@ -1633,6 +2282,56 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                     groupMinOffsetMs[gid] = groupMinOffsetMs.TryGetValue(gid, out int curMin) ? Math.Min(curMin, off) : off;
                 }
             }
+
+            double maxRelDelaySec = 0.0;
+            foreach (var item in active)
+            {
+                if (item.Power && item.Cfg.SyncGroupId is string gid && groupMinOffsetMs.TryGetValue(gid, out int minOff))
+                {
+                    double relSec = Math.Clamp(item.Cfg.GroupSyncOffsetMs - minOff, 0, 1000) / 1000.0;
+                    if (relSec > maxRelDelaySec) maxRelDelaySec = relSec;
+                }
+            }
+
+            bool screenSettledStatic = !anyScreen || (!screenFrameChanged && (nowSec - lastScreenChangeSec) >= 1.0 + maxRelDelaySec);
+            bool audioSettledForIdle = !anyAudio || (audioSettledSilent && lastAudioSilenceSec >= 0.6 + maxRelDelaySec);
+            bool canSkipIdleRender = !settingsDirty
+                                  && !anyOtherContinuousMode
+                                  && _transitions.IsEmpty
+                                  && activeCue is null
+                                  && !_isRecordingSequence
+                                  && allSmoothersSettled
+                                  && screenSettledStatic
+                                  && audioSettledForIdle
+                                  && (!anyAudio || !anyTimeAnimatedMusic);
+
+            if (canSkipIdleRender)
+            {
+                int idleSleepMs;
+                if (anyScreen)
+                {
+                    double staticSec = nowSec - lastScreenChangeSec;
+                    idleSleepMs = staticSec < 3.0 ? 125 : (onBattery ? 333 : 250);
+                }
+                else
+                {
+                    double silSec = lastAudioSilenceSec;
+                    idleSleepMs = silSec < 3.0 ? 150 : (onBattery ? 333 : 250);
+                }
+
+                // Back off render loop cleanly during static screen / silence; wakes in <1ms on audio resume or settings change
+                await WaitForLoopDelayOrWakeAsync(idleSleepMs, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) break;
+                continue;
+            }
+
+            // For time-animated music styles (Wave / BuiltInEffect) during silence, slow animation cadence to save CPU/battery
+            if (anyAudio && audioSettledSilent && !anyScreen && !anyOtherContinuousMode && _transitions.IsEmpty && activeCue is null)
+            {
+                renderFps = Math.Min(renderFps, onBattery ? 12 : 15);
+            }
+
+            bool tickAllSmoothersSettled = true;
             RgbColor? primaryRobobloqAvg = null;
             bool anyTransitionCompleted = false;
 
@@ -1711,7 +2410,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                 Array.Clear(logicalBuf, 0, ledCount);
                 int overrideBright = item.Bright;
-                RenderDeviceLogicalColors(item.Cfg, item.Mode, item.Tuning, screenGrid, audioFrame, groupAverages, primaryRobobloqAvg, nowSec, logicalBuf.AsSpan(0, ledCount), ref overrideBright);
+                RenderDeviceLogicalColors(item.Cfg, item.Mode, item.Tuning, screenGrid, audioFrame, groupAverages, primaryRobobloqAvg, nowSec, logicalBuf.AsSpan(0, ledCount), ref overrideBright, screenFrameSeq, curSettingsVersion);
 
                 if (activeCue is not null)
                 {
@@ -1773,6 +2472,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                 if (transition is not null)
                 {
+                    tickAllSmoothersSettled = false;
                     // Smooth cubic ease-out color/brightness/mode crossfade from StartDisplayColors -> target
                     double rawT = transition.DurationSec <= 0.001
                         ? 1.0
@@ -1873,7 +2573,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                         ? Math.Max(20.0, Settings.Comfort.MaxChangePerSecond)
                         : double.PositiveInfinity;
 
-                    smoother.Step(targetDispBuf.AsSpan(0, ledCount), smoothedDispBuf.AsSpan(0, ledCount), smoothTimeSec, dt, maxSpeed);
+                    bool deviceSettled = smoother.Step(targetDispBuf.AsSpan(0, ledCount), smoothedDispBuf.AsSpan(0, ledCount), smoothTimeSec, dt, maxSpeed);
+                    if (!deviceSettled) tickAllSmoothersSettled = false;
 
                     ReadOnlySpan<RgbColor> dispOut = smoothedDispBuf.AsSpan(0, ledCount);
                     if (relDelayMs > 0)
@@ -1934,6 +2635,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 }
             }
 
+            allSmoothersSettled = tickAllSmoothersSettled;
+
             long previewNow = Stopwatch.GetTimestamp();
             bool shouldEmitPreview = IsAnyUiVisible && (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming);
             if (shouldEmitPreview && (anyTransitionCompleted || (previewNow - lastPreviewPush) > Stopwatch.Frequency / 18))
@@ -1946,6 +2649,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             {
                 // Re-evaluate whether the render loop can now stop and re-enter EcoQoS
                 EvaluatePowerAndLoopState();
+                if (ct.IsCancellationRequested) break;
             }
 
             int delayMs = Math.Clamp(1000 / Math.Max(10, renderFps), 14, 100);
@@ -1956,7 +2660,14 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
 
             int sleepMs = Math.Max(4, delayMs - (int)frameElapsedMs);
-            await Task.Delay(sleepMs, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (sleepMs > 30)
+            {
+                await WaitForLoopDelayOrWakeAsync(sleepMs, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.Delay(sleepMs, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
             if (ct.IsCancellationRequested) break;
         }
     }
@@ -1971,7 +2682,9 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         RgbColor? primaryRobobloqAvg,
         double nowSec,
         Span<RgbColor> leds,
-        ref int overrideBrightness)
+        ref int overrideBrightness,
+        long screenFrameSeq = -1,
+        long settingsVersion = -1)
     {
         switch (mode)
         {
@@ -1982,16 +2695,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             case LightingMode.Screen:
                 if (screenGrid is { HasValidFrame: true })
                 {
-                    if (cfg.Transport == DeviceTransport.ElkBledomBle)
-                    {
-                        RgbColor? grpAvg = cfg.SyncGroupId is not null && groupAverages.TryGetValue(cfg.SyncGroupId, out var ga)
-                            ? ga : primaryRobobloqAvg;
-                        leds[0] = ScreenSampler.SampleForBle(screenGrid, cfg.Calibration.BleSamplingMode, tuning.Screen, grpAvg);
-                    }
-                    else
-                    {
-                        ScreenSampler.MapGridToStrip(screenGrid, cfg.Calibration, tuning.Screen, leds);
-                    }
+                    MapScreenToDeviceWithCache(cfg, screenGrid, tuning.Screen, groupAverages, primaryRobobloqAvg, leds, screenFrameSeq, settingsVersion);
                 }
                 break;
 
@@ -2008,16 +2712,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
                 if (hasScr)
                 {
-                    if (cfg.Transport == DeviceTransport.ElkBledomBle)
-                    {
-                        RgbColor? grpAvg = cfg.SyncGroupId is not null && groupAverages.TryGetValue(cfg.SyncGroupId, out var ga)
-                            ? ga : primaryRobobloqAvg;
-                        leds[0] = ScreenSampler.SampleForBle(screenGrid!, cfg.Calibration.BleSamplingMode, tuning.Screen, grpAvg);
-                    }
-                    else
-                    {
-                        ScreenSampler.MapGridToStrip(screenGrid!, cfg.Calibration, tuning.Screen, leds);
-                    }
+                    MapScreenToDeviceWithCache(cfg, screenGrid!, tuning.Screen, groupAverages, primaryRobobloqAvg, leds, screenFrameSeq, settingsVersion);
 
                     if (hasAud)
                     {
@@ -2096,12 +2791,8 @@ public sealed class LumenSyncEngine : IAsyncDisposable
 
         if (!_loadedSequences.TryGetValue(replay.SequenceFilePath, out var seq))
         {
-            try
-            {
-                seq = JsonSerializer.Deserialize(File.ReadAllText(replay.SequenceFilePath), LumenSyncJsonContext.Default.RgbSequenceRecording);
-                if (seq is not null) _loadedSequences[replay.SequenceFilePath] = seq;
-            }
-            catch { return; }
+            seq = SettingsStore.LoadSequenceRecording(replay.SequenceFilePath);
+            if (seq is not null) _loadedSequences[replay.SequenceFilePath] = seq;
         }
         if (seq is null || seq.Frames.Count == 0) return;
 
@@ -2113,26 +2804,57 @@ public sealed class LumenSyncEngine : IAsyncDisposable
         seq.SampleAt(pos, leds, replay.RemapToCurrentStrip);
     }
 
-    private void TickRoutinesAndSensors(double dtSeconds)
+    private void MapScreenToDeviceWithCache(
+        LightDeviceConfig cfg,
+        SampledScreenGrid screenGrid,
+        ScreenModeSettings screenSettings,
+        Dictionary<string, RgbColor> groupAverages,
+        RgbColor? primaryRobobloqAvg,
+        Span<RgbColor> leds,
+        long screenFrameSeq,
+        long settingsVersion)
     {
-        // 1. Auto-detect Fullscreen / Whitelisted Games for Game Mode
-        if (Settings.GameMode.ActivationPolicy != GameModeActivationPolicy.ManualOnly)
+        if (cfg.Transport == DeviceTransport.ElkBledomBle)
         {
-            bool wasGame = _autoGameDetected;
-            _autoGameDetected = _telemetryWatcher.IsGameCurrentlyFocused(Settings.GameMode, out _detectedGameProc);
-            if (_autoGameDetected != wasGame)
-            {
-                RecordHistory("GameMode", _autoGameDetected ? $"Auto-engaged Game Mode ({_detectedGameProc})" : "Exited auto Game Mode");
-                StateChanged?.Invoke();
-            }
-        }
-        else
-        {
-            _autoGameDetected = false;
+            RgbColor? grpAvg = cfg.SyncGroupId is not null && groupAverages.TryGetValue(cfg.SyncGroupId, out var ga)
+                ? ga : primaryRobobloqAvg;
+            leds[0] = ScreenSampler.SampleForBle(screenGrid, cfg.Calibration.BleSamplingMode, screenSettings, grpAvg);
+            return;
         }
 
-        // 2. Ambient light sensor (hardware, external JSON file, or manual external lux with exponential smoothing)
-        if (Settings.AmbientSensor.Enabled)
+        if (screenFrameSeq >= 0)
+        {
+            if (!_cachedScreenStrips.TryGetValue(cfg.Id, out var cached))
+            {
+                cached = new CachedScreenStrip { FrameSeq = -1, SettingsVersion = -1 };
+                _cachedScreenStrips[cfg.Id] = cached;
+            }
+
+            if (cached.FrameSeq == screenFrameSeq && cached.SettingsVersion == settingsVersion && cached.LedCount == leds.Length)
+            {
+                cached.Colors.AsSpan(0, leds.Length).CopyTo(leds);
+                return;
+            }
+
+            ScreenSampler.MapGridToStrip(screenGrid, cfg.Calibration, screenSettings, leds);
+            if (cached.Colors.Length < leds.Length)
+            {
+                cached.Colors = new RgbColor[leds.Length];
+            }
+            leds.CopyTo(cached.Colors);
+            cached.LedCount = leds.Length;
+            cached.FrameSeq = screenFrameSeq;
+            cached.SettingsVersion = settingsVersion;
+            return;
+        }
+
+        ScreenSampler.MapGridToStrip(screenGrid, cfg.Calibration, screenSettings, leds);
+    }
+
+    private void TickPeriodicRoutines(double dtSeconds, bool anyOn)
+    {
+        // 1. Ambient light sensor (hardware, external JSON file, or manual external lux with exponential smoothing)
+        if (anyOn && Settings.AmbientSensor.Enabled)
         {
             double? rawLux = null;
             if (Settings.AmbientSensor.WatchExternalLuxFile)
@@ -2144,10 +2866,15 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 var hw = _sensorWatcher.TryReadHardwareLux();
                 if (hw.HasValue) rawLux = _telemetryWatcher.ApplyExponentialSmoothing(hw.Value, Settings.AmbientSensor.SmoothingSeconds, dtSeconds);
             }
+            double? prevLux = LatestAmbientLux;
             LatestAmbientLux = rawLux;
+            if (prevLux.HasValue != rawLux.HasValue || (prevLux.HasValue && rawLux.HasValue && Math.Abs(prevLux.Value - rawLux.Value) >= 1.0))
+            {
+                MarkRenderDirty();
+            }
         }
 
-        // 3. Focus / Break timer
+        // 2. Focus / Break timer
         if (FocusTimer.IsRunning)
         {
             FocusTimer.Remaining -= TimeSpan.FromSeconds(1);
@@ -2158,55 +2885,6 @@ public sealed class LumenSyncEngine : IAsyncDisposable
                 RgbColor.TryParseHex(FocusTimer.IsBreakPhase ? FocusTimer.BreakCueHex : FocusTimer.FocusCueHex, out var cueCol);
                 TriggerTemporaryCue(cueCol, 3000, ZoneSelectionKind.All, FocusTimer.IsBreakPhase ? "Break started" : "Focus started");
                 StateChanged?.Invoke();
-            }
-        }
-
-        // 4. Weekday Schedules (offline scenes only)
-        var now = DateTime.Now;
-        if (now.Minute != _lastScheduleCheckMinute.Minute || now.Hour != _lastScheduleCheckMinute.Hour)
-        {
-            _lastScheduleCheckMinute = now;
-            List<ScheduleRule> due;
-            lock (_stateLock)
-            {
-                due = Settings.Schedules
-                    .Where(s => s.Enabled && s.MatchesDay(now.DayOfWeek) && s.Hour == now.Hour && s.Minute == now.Minute)
-                    .ToList();
-            }
-
-            foreach (var rule in due)
-            {
-                if (rule.TurnOffInstead)
-                {
-                    _ = rule.TargetDeviceId is null ? SetAllPowerAsync(false) : SetDevicePowerAsync(rule.TargetDeviceId, false);
-                }
-                else if (!string.IsNullOrWhiteSpace(rule.SceneId))
-                {
-                    _ = ApplySceneAsync(rule.SceneId, rule.TargetDeviceId, allowCaptureModes: false);
-                }
-            }
-        }
-
-        // 5. Foreground application / Game & Media profiles
-        bool hasAppRules;
-        lock (_stateLock) hasAppRules = Settings.AppRules.Any(r => r.Enabled);
-        if (hasAppRules)
-        {
-            var proc = AmbientAndAppWatcher.GetForegroundProcessName();
-            if (!string.IsNullOrWhiteSpace(proc) && !proc.Equals(_lastForegroundProc, StringComparison.OrdinalIgnoreCase))
-            {
-                _lastForegroundProc = proc;
-                AppSceneRule? matched;
-                lock (_stateLock)
-                {
-                    matched = Settings.AppRules.FirstOrDefault(r =>
-                        r.Enabled && !string.IsNullOrWhiteSpace(r.ProcessName) &&
-                        proc.Equals(r.ProcessName, StringComparison.OrdinalIgnoreCase));
-                }
-                if (matched is not null)
-                {
-                    _ = ApplySceneAsync(matched.SceneId, matched.TargetDeviceId, allowCaptureModes: true);
-                }
             }
         }
     }
@@ -2230,7 +2908,7 @@ public sealed class LumenSyncEngine : IAsyncDisposable
             }
         }
 
-        if (Settings.QuietHours.IsActiveAt(TimeOnly.FromDateTime(DateTime.Now)))
+        if (_isQuietHoursActive)
         {
             b = Math.Min(b, Settings.QuietHours.MaxBrightnessPercent);
         }
@@ -2252,13 +2930,19 @@ public sealed class LumenSyncEngine : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        AppEventMonitoringChanged?.Invoke(false);
+        _scheduleTimer.Dispose();
+        _delayedGameCheckTimer.Dispose();
+        _calibrationTimer.Dispose();
         CancelPendingMemoryTrim();
         CancelDebouncedSave();
         _usbHotPlugRetryCts?.Cancel();
         _usbHotPlugRetryCts?.Dispose();
         StopRenderLoop();
-        _audioCapturer.Dispose();
-        _screenSampler.Dispose();
+        _integrations.Dispose();
+        _captureSource.AudioSignalResumed -= WakeRenderLoop;
+        _loopWakeSignal.Dispose();
+        _captureSource.Dispose();
         foreach (var tr in _transports.Values)
         {
             await tr.DisposeAsync().ConfigureAwait(false);

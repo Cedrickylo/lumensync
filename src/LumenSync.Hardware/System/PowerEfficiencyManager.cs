@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
@@ -15,6 +16,9 @@ public static partial class PowerEfficiencyManager
     private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
     private const uint IDLE_PRIORITY_CLASS = 0x00000040;
     private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
+
+    private static long s_lastBatteryCheckTicks;
+    private static bool s_cachedOnBattery;
 
     public static bool IsEcoQosActive { get; private set; }
 
@@ -67,6 +71,8 @@ public static partial class PowerEfficiencyManager
             {
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
             }
+            IntPtr hHeap = GetProcessHeap();
+            if (hHeap != IntPtr.Zero) HeapCompact(hHeap, 0);
             SetProcessWorkingSetSizeEx(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1), 0);
         }
         catch
@@ -75,11 +81,25 @@ public static partial class PowerEfficiencyManager
         }
     }
 
+    public static void InvalidatePowerStatusCache()
+    {
+        Volatile.Write(ref s_lastBatteryCheckTicks, 0);
+    }
+
     public static bool IsOnBatteryPower()
     {
+        long now = Stopwatch.GetTimestamp();
+        long last = Volatile.Read(ref s_lastBatteryCheckTicks);
+        if (last != 0 && Stopwatch.GetElapsedTime(last, now).TotalSeconds < 5.0)
+        {
+            return s_cachedOnBattery;
+        }
+
         if (GetSystemPowerStatus(out var status))
         {
-            return status.ACLineStatus == 0;
+            s_cachedOnBattery = status.ACLineStatus == 0;
+            Volatile.Write(ref s_lastBatteryCheckTicks, now);
+            return s_cachedOnBattery;
         }
         return false;
     }
@@ -106,6 +126,33 @@ public static partial class PowerEfficiencyManager
         }
         catch { }
         return true;
+    }
+
+    public static bool IsSystemTransparencyEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            if (key?.GetValue("EnableTransparency") is int val)
+                return val != 0;
+        }
+        catch { }
+        return true;
+    }
+
+    /// <summary>
+    /// Controls native Windows DWM open/close/minimize window transition animations for a window.
+    /// Automatically honors the Windows "Animation effects" preference when enabled.
+    /// </summary>
+    public static void SetDwmTransitionsEnabled(IntPtr hwnd, bool enabled)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            int forceDisabled = enabled ? 0 : 1;
+            DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref forceDisabled, sizeof(int));
+        }
+        catch { }
     }
 
     public static void SetStartWithWindows(bool enable, string executablePath, bool startMinimized)
@@ -156,6 +203,7 @@ public static partial class PowerEfficiencyManager
         ForceLight = 3
     }
 
+    private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -191,6 +239,12 @@ public static partial class PowerEfficiencyManager
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetProcessWorkingSetSizeEx(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize, uint flags);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial IntPtr GetProcessHeap();
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nuint HeapCompact(IntPtr hHeap, uint dwFlags);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using LumenSync.Core.Models;
 
@@ -19,6 +21,12 @@ public static class SettingsStore
 
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
     public static string SequencesDirectory => Path.Combine(DataDirectory, "sequences");
+    public static string CrashLogPath => Path.Combine(DataDirectory, "crash.log");
+
+    private static readonly global::System.Threading.Lock s_saveLock = new();
+    private static byte[]? s_lastSavedSettingsHash;
+    private const long MaxCrashLogBytes = 128 * 1024; // 128 KB cap to avoid unbounded disk growth
+    private const int MaxLibraryBackups = 5;
 
     public static AppSettings LoadOrCreate()
     {
@@ -30,8 +38,12 @@ public static class SettingsStore
         {
             try
             {
-                var json = File.ReadAllText(SettingsPath);
-                settings = JsonSerializer.Deserialize(json, LumenSyncJsonContext.Default.AppSettings) ?? new AppSettings();
+                byte[] raw = File.ReadAllBytes(SettingsPath);
+                settings = JsonSerializer.Deserialize(raw, LumenSyncJsonContext.Default.AppSettings) ?? new AppSettings();
+                lock (s_saveLock)
+                {
+                    s_lastSavedSettingsHash = SHA256.HashData(raw);
+                }
             }
             catch
             {
@@ -49,11 +61,136 @@ public static class SettingsStore
 
     public static void Save(AppSettings settings)
     {
-        Directory.CreateDirectory(DataDirectory);
-        var tempPath = SettingsPath + ".tmp";
-        var json = JsonSerializer.Serialize(settings, LumenSyncJsonContext.Default.AppSettings);
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, SettingsPath, overwrite: true);
+        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(settings, LumenSyncJsonContext.Default.AppSettings);
+        byte[] hash = SHA256.HashData(utf8);
+
+        lock (s_saveLock)
+        {
+            // Skip redundant SSD writes when settings bytes are unchanged
+            if (s_lastSavedSettingsHash is not null && s_lastSavedSettingsHash.AsSpan().SequenceEqual(hash) && File.Exists(SettingsPath))
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(DataDirectory);
+            var tempPath = SettingsPath + $".{Environment.ProcessId}.tmp";
+            File.WriteAllBytes(tempPath, utf8);
+            File.Move(tempPath, SettingsPath, overwrite: true);
+            s_lastSavedSettingsHash = hash;
+        }
+    }
+
+    /// <summary>
+    /// Appends a timestamped crash/recovery entry to crash.log while capping total file size
+    /// to <see cref="MaxCrashLogBytes"/> so logs never accumulate unbounded disk consumption.
+    /// </summary>
+    public static void AppendCrashLog(string processRole, string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(DataDirectory);
+            string entry = $"[{DateTimeOffset.Now:O}] [{processRole} pid={Environment.ProcessId}] {message}\r\n\r\n";
+
+            if (File.Exists(CrashLogPath))
+            {
+                var fi = new FileInfo(CrashLogPath);
+                if (fi.Length > MaxCrashLogBytes)
+                {
+                    // Keep the newest half of the log when rotating
+                    byte[] existing = File.ReadAllBytes(CrashLogPath);
+                    int keepStart = Math.Max(0, existing.Length - (int)(MaxCrashLogBytes / 2));
+                    using var fs = new FileStream(CrashLogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+                    fs.Write(existing, keepStart, existing.Length - keepStart);
+                }
+            }
+
+            using var appendFs = new FileStream(CrashLogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            using var writer = new StreamWriter(appendFs);
+            writer.Write(entry);
+        }
+        catch { }
+    }
+
+    /// <summary>Saves an RGB sequence recording as compact GZip-compressed JSON (~80% smaller on disk).</summary>
+    public static string SaveSequenceRecording(RgbSequenceRecording recording)
+    {
+        Directory.CreateDirectory(SequencesDirectory);
+        string safeName = $"seq_{DateTime.Now:yyyyMMdd_HHmmss}.lseq.gz";
+        string path = Path.Combine(SequencesDirectory, safeName);
+        using var fs = File.Create(path);
+        using var gz = new GZipStream(fs, CompressionLevel.Optimal);
+        JsonSerializer.Serialize(gz, recording, LumenSyncCompactJsonContext.Default.RgbSequenceRecording);
+        return path;
+    }
+
+    /// <summary>Loads either a compressed (.lseq.gz) or legacy (.json) RGB sequence recording.</summary>
+    public static RgbSequenceRecording? LoadSequenceRecording(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        try
+        {
+            if (path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+            {
+                using var fs = File.OpenRead(path);
+                using var gz = new GZipStream(fs, CompressionMode.Decompress);
+                return JsonSerializer.Deserialize(gz, LumenSyncCompactJsonContext.Default.RgbSequenceRecording);
+            }
+            return JsonSerializer.Deserialize(File.ReadAllText(path), LumenSyncJsonContext.Default.RgbSequenceRecording);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Copies all settings fields from <paramref name="source"/> into <paramref name="target"/> in place.</summary>
+    public static void CopySettingsInPlace(AppSettings target, AppSettings source)
+    {
+        target.Theme = source.Theme;
+        target.Accent = source.Accent;
+        target.Density = source.Density;
+        target.EnableMicaBackdrop = source.EnableMicaBackdrop;
+        target.StartWithWindows = source.StartWithWindows;
+        target.StartMinimizedToTray = source.StartMinimizedToTray;
+        target.RestoreLastStateOnStartup = source.RestoreLastStateOnStartup;
+        target.MinimizeToTrayOnClose = source.MinimizeToTrayOnClose;
+        target.TurnOffOnSleepOrLock = source.TurnOffOnSleepOrLock;
+        target.TurnOffOnDisplaySleep = source.TurnOffOnDisplaySleep;
+        target.TurnOffOnLock = source.TurnOffOnLock;
+        target.TurnOffOnQuit = source.TurnOffOnQuit;
+        target.AutoCaptureRecovery = source.AutoCaptureRecovery;
+        target.EnableEcoQosWhenDisconnected = source.EnableEcoQosWhenDisconnected;
+        target.TrimMemoryInTray = source.TrimMemoryInTray;
+        target.BatterySaverFpsCap = source.BatterySaverFpsCap;
+        target.RecordHistoryEnabled = source.RecordHistoryEnabled;
+        target.QuickControlsAlwaysOnTop = source.QuickControlsAlwaysOnTop;
+
+        target.GameMode = source.GameMode;
+        target.Comfort = source.Comfort;
+        target.AmbientSensor = source.AmbientSensor;
+        target.Integrations = source.Integrations;
+        target.QuietHours = source.QuietHours;
+
+        target.Devices.Clear();
+        target.Devices.AddRange(source.Devices);
+
+        target.SyncGroups.Clear();
+        target.SyncGroups.AddRange(source.SyncGroups);
+
+        target.Scenes.Clear();
+        target.Scenes.AddRange(source.Scenes);
+
+        target.Palettes.Clear();
+        target.Palettes.AddRange(source.Palettes);
+
+        target.Schedules.Clear();
+        target.Schedules.AddRange(source.Schedules);
+
+        target.AppRules.Clear();
+        target.AppRules.AddRange(source.AppRules);
+
+        target.RecentHistory.Clear();
+        target.RecentHistory.AddRange(source.RecentHistory);
     }
 
     public static ModeTuningSet CloneTuning(ModeTuningSet tuning)
@@ -211,6 +348,15 @@ public static class SettingsStore
                 Scenes = current.Scenes,
                 Palettes = current.Palettes
             }, LumenSyncJsonContext.Default.ScenePaletteExportBundle));
+
+            // Prune older library backups so storage stays bounded
+            var backups = Directory.GetFiles(DataDirectory, "library-backup-*.json")
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .Skip(MaxLibraryBackups);
+            foreach (var old in backups)
+            {
+                try { File.Delete(old); } catch { }
+            }
         }
         catch { }
 

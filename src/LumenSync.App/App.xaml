@@ -15,6 +15,21 @@
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             </Style>
 
+            <!-- Global Precision Touchpad & Touchscreen ergonomics: smooth 1:1 DirectManipulation, rail locking, scroll chaining, no accidental pinch-zoom -->
+            <Style TargetType="ScrollViewer">
+                <Setter Property="ZoomMode" Value="Disabled" />
+                <Setter Property="IsVerticalRailEnabled" Value="True" />
+                <Setter Property="IsHorizontalRailEnabled" Value="True" />
+                <Setter Property="IsVerticalScrollChainingEnabled" Value="True" />
+                <Setter Property="IsHorizontalScrollChainingEnabled" Value="True" />
+                <Setter Property="IsDeferredScrollingEnabled" Value="False" />
+            </Style>
+
+            <!-- Keep live thumb value tooltip visible above fingers during touchscreen drag -->
+            <Style TargetType="Slider">
+                <Setter Property="IsThumbToolTipEnabled" Value="True" />
+            </Style>
+
             <!-- Restrained, authentic Windows 11 card & typography styles -->
             <Style x:Key="SurfaceCardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />

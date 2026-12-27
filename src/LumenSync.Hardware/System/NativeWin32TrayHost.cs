@@ -6,7 +6,7 @@ namespace LumenSync.Hardware.System;
 
 public sealed class TrayMenuContext
 {
-    public string StatusHeader { get; init; } = "LumenSync — Disconnected";
+    public string StatusHeader { get; init; } = "LumenSync · Offline";
     public bool AnyLightConnected { get; init; }
     public bool AnyLightOn { get; init; }
     public bool EcoQosActive { get; init; }
@@ -23,20 +23,36 @@ public sealed class NativeWin32TrayHost : IDisposable
 {
     private const int WM_APP_TRAY = 0x8001;
     public const int WM_APP_SHOW_WINDOW = 0x8002;
+    private const int WM_APP_SET_HOOKS = 0x8003;
+    private const int WM_APP_SYNC_HOTKEYS = 0x8004;
+    private const int WM_APP_REFRESH_THEME = 0x8005;
     public const string TrayWindowTitle = "LumenSync Tray Host";
     private const int WM_SETTINGCHANGE = 0x001A;
+    private const int WM_TIMECHANGE = 0x001E;
     private const int WM_DEVICECHANGE = 0x0219;
     private const int WM_POWERBROADCAST = 0x0218;
     private const int WM_WTSSESSION_CHANGE = 0x02B1;
     private const int WM_HOTKEY = 0x0312;
+    private const int WM_TIMER = 0x0113;
     private const int WM_LBUTTONDBLCLK = 0x0203;
     private const int WM_LBUTTONUP = 0x0202;
     private const int WM_RBUTTONUP = 0x0205;
     private const int WM_CONTEXTMENU = 0x007B;
+    private const nuint TIMER_TRAY_SINGLE_CLICK = 1;
 
     private const int PBT_APMSUSPEND = 0x0004;
+    private const int PBT_APMPOWERSTATUSCHANGE = 0x000A;
     private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
     private const int PBT_POWERSETTINGCHANGE = 0x8013;
+
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+
+    private const int HSHELL_WINDOWCREATED = 1;
+    private const int HSHELL_WINDOWDESTROYED = 2;
+    private const int HSHELL_WINDOWACTIVATED = 4;
+    private const int HSHELL_RUDEAPPACTIVATED = 0x8004;
     private const int WTS_SESSION_LOCK = 0x7;
     private const int WTS_SESSION_UNLOCK = 0x8;
     private const int DBT_DEVNODES_CHANGED = 0x0007;
@@ -61,20 +77,32 @@ public sealed class NativeWin32TrayHost : IDisposable
 
     private readonly string _iconDir;
     private readonly WndProcDelegate _wndProcDelegate;
+    private readonly WinEventDelegate _winEventDelegate;
     private readonly Dictionary<int, string> _hotkeyToSceneId = new();
+    private readonly global::System.Threading.Lock _hotkeySyncLock = new();
+    private List<ScenePreset>? _pendingHotkeyScenes;
+    private AppThemePreference _pendingThemePref = AppThemePreference.System;
+    private uint _ownerThreadId;
     private IntPtr _hwnd;
     private uint _taskbarCreatedMsg;
+    private uint _shellHookMsg;
+    private IntPtr _foregroundWinEventHook;
+    private bool _shellHookRegistered;
+    private bool _appHooksRequested;
     private IntPtr _activeIconDark, _activeIconLight;
     private IntPtr _standbyIconDark, _standbyIconLight;
     private IntPtr _discIconDark, _discIconLight;
     private TrayVisualState _currentState = TrayVisualState.Disconnected;
-    private string _currentTooltip = "LumenSync — Disconnected (Efficiency Mode)";
+    private string _currentTooltip = "LumenSync · Offline · Sleeping";
     private bool _iconAdded;
+    private bool _pendingSingleClick;
+    private bool _suppressNextLButtonUp;
     private bool _disposed;
 
     public Func<TrayMenuContext>? MenuContextProvider { get; set; }
     public event Action? OpenRequested;
     public event Action? QuickControlsRequested;
+    public event Action? QuickControlsToggleRequested;
     public event Action? ToggleAllPowerRequested;
     public event Action? ToggleGameModeRequested;
     public event Action? ScanDevicesRequested;
@@ -86,15 +114,33 @@ public sealed class NativeWin32TrayHost : IDisposable
     public event Action<bool>? SleepChanged;       // true = sleeping
     public event Action<bool>? LockChanged;        // true = locked
     public event Action<bool>? DisplaySleepChanged; // true = display off
+    public event Action? PowerStatusChanged;
+    public event Action? SystemTimeChanged;
+    /// <summary>OS event-driven foreground / launched window notification (hwnd, isLaunchOrRudeFullscreen).</summary>
+    public event Action<IntPtr, bool>? ForegroundOrAppEvent;
 
     public NativeWin32TrayHost(string iconDirectory)
     {
         _iconDir = iconDirectory;
+        _ownerThreadId = GetCurrentThreadId();
         _wndProcDelegate = WndProc;
+        _winEventDelegate = OnWinEventProc;
         ProceduralIconFactory.EnsureIconFiles(_iconDir);
         LoadStateIcons();
         CreateMessageWindow();
         AddTrayIcon();
+    }
+
+    /// <summary>
+    /// Enables or disables OS event-driven foreground/launch hooks (zero background polling).
+    /// Thread-safe: marshals hook installation/removal to the Win32 message-loop thread.
+    /// </summary>
+    public void SetAppEventMonitoringEnabled(bool enable)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero) return;
+        if (_appHooksRequested == enable) return;
+        _appHooksRequested = enable;
+        PostMessageW(_hwnd, WM_APP_SET_HOOKS, enable ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero);
     }
 
     public IntPtr WindowHandle => _hwnd;
@@ -108,6 +154,18 @@ public sealed class NativeWin32TrayHost : IDisposable
 
     public void RefreshNativeMenuTheme(AppThemePreference preference)
     {
+        if (_disposed || _hwnd == IntPtr.Zero) return;
+        if (GetCurrentThreadId() != _ownerThreadId)
+        {
+            _pendingThemePref = preference;
+            PostMessageW(_hwnd, WM_APP_REFRESH_THEME, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+        ApplyNativeMenuThemeOnMessageThread(preference);
+    }
+
+    private void ApplyNativeMenuThemeOnMessageThread(AppThemePreference preference)
+    {
         bool dark = preference switch
         {
             AppThemePreference.Dark => true,
@@ -119,6 +177,19 @@ public sealed class NativeWin32TrayHost : IDisposable
     }
 
     public void SyncGlobalHotkeys(IEnumerable<ScenePreset> scenes)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero) return;
+        var snapshot = scenes.ToList();
+        if (GetCurrentThreadId() != _ownerThreadId)
+        {
+            lock (_hotkeySyncLock) _pendingHotkeyScenes = snapshot;
+            PostMessageW(_hwnd, WM_APP_SYNC_HOTKEYS, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+        ApplyGlobalHotkeysOnMessageThread(snapshot);
+    }
+
+    private void ApplyGlobalHotkeysOnMessageThread(IEnumerable<ScenePreset> scenes)
     {
         if (_hwnd == IntPtr.Zero) return;
         foreach (int id in _hotkeyToSceneId.Keys)
@@ -166,6 +237,7 @@ public sealed class NativeWin32TrayHost : IDisposable
     private void CreateMessageWindow()
     {
         _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
+        _shellHookMsg = RegisterWindowMessageW("SHELLHOOK");
         string className = $"LumenSyncTrayHost_{Environment.ProcessId}";
 
         var wc = new WNDCLASSEXW
@@ -319,11 +391,27 @@ public sealed class NativeWin32TrayHost : IDisposable
             int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
             if (mouseMsg == WM_LBUTTONUP)
             {
-                // Single left-click on tray icon opens Quick Controls anchored right above the tray!
-                QuickControlsRequested?.Invoke();
+                if (_suppressNextLButtonUp)
+                {
+                    // Consume trailing LBUTTONUP from a double-click so Quick Controls never opens on double-tap
+                    _suppressNextLButtonUp = false;
+                    return IntPtr.Zero;
+                }
+
+                // Coalesce briefly so a fast double-tap opens MainWindow without flashing Quick Controls,
+                // while a single click cleanly toggles Quick Controls open/closed.
+                uint delayMs = Math.Clamp((uint)(GetDoubleClickTime() * 0.50), 170u, 250u);
+                _pendingSingleClick = true;
+                SetTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK, delayMs, IntPtr.Zero);
             }
             else if (mouseMsg == WM_LBUTTONDBLCLK)
             {
+                if (_pendingSingleClick)
+                {
+                    KillTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK);
+                    _pendingSingleClick = false;
+                }
+                _suppressNextLButtonUp = true;
                 OpenRequested?.Invoke();
             }
             else if (mouseMsg == WM_RBUTTONUP || mouseMsg == WM_CONTEXTMENU)
@@ -333,9 +421,51 @@ public sealed class NativeWin32TrayHost : IDisposable
             return IntPtr.Zero;
         }
 
+        if (msg == WM_TIMER && (nuint)wParam == TIMER_TRAY_SINGLE_CLICK)
+        {
+            KillTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK);
+            _pendingSingleClick = false;
+            QuickControlsToggleRequested?.Invoke();
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_APP_SHOW_WINDOW)
         {
             OpenRequested?.Invoke();
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_APP_SET_HOOKS)
+        {
+            ApplyAppEventHooksOnMessageThread(wParam != IntPtr.Zero);
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_APP_SYNC_HOTKEYS)
+        {
+            List<ScenePreset>? scenes;
+            lock (_hotkeySyncLock) { scenes = _pendingHotkeyScenes; _pendingHotkeyScenes = null; }
+            if (scenes is not null) ApplyGlobalHotkeysOnMessageThread(scenes);
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_APP_REFRESH_THEME)
+        {
+            ApplyNativeMenuThemeOnMessageThread(_pendingThemePref);
+            return IntPtr.Zero;
+        }
+
+        if (_shellHookMsg != 0 && msg == _shellHookMsg)
+        {
+            int shellEv = wParam.ToInt32();
+            if (shellEv == HSHELL_RUDEAPPACTIVATED || shellEv == HSHELL_WINDOWCREATED)
+            {
+                ForegroundOrAppEvent?.Invoke(lParam, true);
+            }
+            else if (shellEv == HSHELL_WINDOWACTIVATED || shellEv == HSHELL_WINDOWDESTROYED)
+            {
+                ForegroundOrAppEvent?.Invoke(lParam, false);
+            }
             return IntPtr.Zero;
         }
 
@@ -343,6 +473,12 @@ public sealed class NativeWin32TrayHost : IDisposable
         {
             _iconAdded = false;
             AddTrayIcon();
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_TIMECHANGE)
+        {
+            SystemTimeChanged?.Invoke();
             return IntPtr.Zero;
         }
 
@@ -370,6 +506,11 @@ public sealed class NativeWin32TrayHost : IDisposable
             int ev = wParam.ToInt32();
             if (ev == PBT_APMSUSPEND) SleepChanged?.Invoke(true);
             else if (ev == PBT_APMRESUMEAUTOMATIC) SleepChanged?.Invoke(false);
+            else if (ev == PBT_APMPOWERSTATUSCHANGE)
+            {
+                PowerEfficiencyManager.InvalidatePowerStatusCache();
+                PowerStatusChanged?.Invoke();
+            }
             else if (ev == PBT_POWERSETTINGCHANGE && lParam != IntPtr.Zero)
             {
                 var pbs = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(lParam);
@@ -420,13 +561,63 @@ public sealed class NativeWin32TrayHost : IDisposable
         return vk != 0;
     }
 
+    private void ApplyAppEventHooksOnMessageThread(bool enable)
+    {
+        if (enable)
+        {
+            if (_foregroundWinEventHook == IntPtr.Zero)
+            {
+                _foregroundWinEventHook = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero,
+                    _winEventDelegate,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            }
+            if (!_shellHookRegistered && _hwnd != IntPtr.Zero)
+            {
+                _shellHookRegistered = RegisterShellHookWindow(_hwnd);
+            }
+        }
+        else
+        {
+            if (_foregroundWinEventHook != IntPtr.Zero)
+            {
+                UnhookWinEvent(_foregroundWinEventHook);
+                _foregroundWinEventHook = IntPtr.Zero;
+            }
+            if (_shellHookRegistered && _hwnd != IntPtr.Zero)
+            {
+                DeregisterShellHookWindow(_hwnd);
+                _shellHookRegistered = false;
+            }
+        }
+    }
+
+    private void OnWinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+    {
+        if (eventType == EVENT_SYSTEM_FOREGROUND && hwnd != IntPtr.Zero)
+        {
+            ForegroundOrAppEvent?.Invoke(hwnd, false);
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
 
+        ApplyAppEventHooksOnMessageThread(false);
+
         if (_hwnd != IntPtr.Zero)
         {
+            if (_pendingSingleClick)
+            {
+                KillTimer(_hwnd, TIMER_TRAY_SINGLE_CLICK);
+                _pendingSingleClick = false;
+            }
             foreach (int id in _hotkeyToSceneId.Keys) UnregisterHotKey(_hwnd, id);
             if (_displayPowerNotifyHandle != IntPtr.Zero)
             {
@@ -459,6 +650,7 @@ public sealed class NativeWin32TrayHost : IDisposable
 
     #region Win32 Tray & Window Interop
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
     private const uint NIM_ADD = 0x00000000;
     private const uint NIM_MODIFY = 0x00000001;
@@ -521,6 +713,9 @@ public sealed class NativeWin32TrayHost : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(string? lpModuleName);
@@ -622,5 +817,26 @@ public sealed class NativeWin32TrayHost : IDisposable
 
     [DllImport("wtsapi32.dll")]
     private static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterShellHookWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool DeregisterShellHookWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
+
+    [DllImport("user32.dll")]
+    private static extern nuint SetTimer(IntPtr hWnd, nuint nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+    [DllImport("user32.dll")]
+    private static extern bool KillTimer(IntPtr hWnd, nuint uIDEvent);
     #endregion
 }

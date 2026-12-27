@@ -76,19 +76,19 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <ToggleButton x:Name="ModeBtnColor" Tag="Color" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Color">
+                                <ToggleButton x:Name="ModeBtnColor" Tag="Color" Click="OnModePillClick" MinHeight="38" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Color">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE790;" FontSize="13" /><TextBlock x:Name="ModeLblColor" Text="Color" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
-                                <ToggleButton x:Name="ModeBtnScreen" Grid.Column="1" Tag="Screen" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Screen Sync">
+                                <ToggleButton x:Name="ModeBtnScreen" Grid.Column="1" Tag="Screen" Click="OnModePillClick" MinHeight="38" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Screen Sync">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE7F4;" FontSize="13" /><TextBlock x:Name="ModeLblScreen" Text="Screen" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
-                                <ToggleButton x:Name="ModeBtnMusic" Grid.Column="2" Tag="Music" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Music Reactive">
+                                <ToggleButton x:Name="ModeBtnMusic" Grid.Column="2" Tag="Music" Click="OnModePillClick" MinHeight="38" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Music Reactive">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE8D6;" FontSize="13" /><TextBlock x:Name="ModeLblMusic" Text="Music" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
-                                <ToggleButton x:Name="ModeBtnBlend" Grid.Column="3" Tag="Blend" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Blend (Screen + Audio)">
+                                <ToggleButton x:Name="ModeBtnBlend" Grid.Column="3" Tag="Blend" Click="OnModePillClick" MinHeight="38" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Blend (Screen + Audio)">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE81E;" FontSize="13" /><TextBlock x:Name="ModeLblBlend" Text="Blend" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
-                                <ToggleButton x:Name="ModeBtnEffects" Grid.Column="4" Tag="Effects" Click="OnModePillClick" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Effects">
+                                <ToggleButton x:Name="ModeBtnEffects" Grid.Column="4" Tag="Effects" Click="OnModePillClick" MinHeight="38" HorizontalAlignment="Stretch" BorderThickness="0" Padding="6,7" ToolTipService.ToolTip="Effects">
                                     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE945;" FontSize="13" /><TextBlock x:Name="ModeLblEffects" Text="Effects" FontSize="12.5" /></StackPanel>
                                 </ToggleButton>
                             </Grid>
@@ -183,7 +183,7 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                             <StackPanel x:Name="QuickSwatchesPanel" Orientation="Horizontal" Spacing="8" />
                         </ScrollViewer>
                     </StackPanel>
@@ -191,7 +191,7 @@
                     <!-- Favorite Scenes Quick Strip -->
                     <StackPanel Spacing="8">
                         <TextBlock Text="Favorite scenes" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                             <StackPanel x:Name="FavoritesStripPanel" Orientation="Horizontal" Spacing="8" />
                         </ScrollViewer>
                     </StackPanel>

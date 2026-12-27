@@ -304,6 +304,7 @@ public sealed class AppSettings
     public AppThemePreference Theme { get; set; } = AppThemePreference.System;
     public AccentColorPreference Accent { get; set; } = AccentColorPreference.System;
     public UiDensityPreference Density { get; set; } = UiDensityPreference.Comfortable;
+    public bool EnableMicaBackdrop { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
     public bool StartMinimizedToTray { get; set; } = false;
     public bool RestoreLastStateOnStartup { get; set; } = true;

@@ -2,6 +2,14 @@ using System.Collections.Concurrent;
 
 namespace LumenSync.Core.Models;
 
+public readonly record struct DiscoveredLightDevice(
+    string Id,
+    string Name,
+    DeviceTransport Transport,
+    string AddressOrPath,
+    int DefaultLedCount,
+    int SignalRssi = 0);
+
 public enum DeviceTransport
 {
     RobobloqUsb = 0,

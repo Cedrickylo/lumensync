@@ -24,8 +24,12 @@ public sealed partial class SystemTelemetryWatcher
     public double LastRamPercent { get; private set; }
 
     public bool IsGameCurrentlyFocused(GameModeSettings settings, out string? detectedProcessName)
+        => IsGameCurrentlyFocused(settings, GetForegroundWindow(), out detectedProcessName);
+
+    public bool IsGameCurrentlyFocused(GameModeSettings settings, IntPtr foregroundHwnd, out string? detectedProcessName)
     {
-        string? proc = AmbientAndAppWatcher.GetForegroundProcessName();
+        IntPtr hwnd = foregroundHwnd != IntPtr.Zero ? foregroundHwnd : GetForegroundWindow();
+        string? proc = AmbientAndAppWatcher.GetProcessNameForWindow(hwnd);
         detectedProcessName = proc;
         if (settings.ActivationPolicy == GameModeActivationPolicy.ManualOnly)
             return false;
@@ -42,12 +46,11 @@ public sealed partial class SystemTelemetryWatcher
         // Check Windows Shell D3D/fullscreen notification state
         if (SHQueryUserNotificationState(out int state) == 0)
         {
-            // QUNS_RUNNING_D3D_FULL_SCREEN (3) or QUNS_BUSY (2)
+            // QUNS_RUNNING_D3D_FULL_SCREEN (3)
             if (state == 3) return true;
         }
 
         // Check borderless fullscreen window covering entire monitor (excluding Explorer/Shell/Desktop/Browser)
-        IntPtr hwnd = GetForegroundWindow();
         if (hwnd == IntPtr.Zero) return false;
         if (IsKnownNonGameShell(detectedProcessName)) return false;
 
@@ -66,6 +69,8 @@ public sealed partial class SystemTelemetryWatcher
         }
         return false;
     }
+
+    public static bool IsPotentialGameProcess(string? proc) => !IsKnownNonGameShell(proc);
 
     public (double CpuPercent, double RamPercent) SampleSystemLoad()
     {

@@ -16,7 +16,11 @@ namespace LumenSync.App.Windows;
 
 public sealed partial class QuickControlsWindow : Window
 {
+    private static readonly SolidColorBrush TransparentBrush = new(Colors.Transparent);
     private const string AllDevicesTag = "__ALL__";
+    private const double LogicalWidthDip = 400.0;
+    private const double LogicalHeightDip = 560.0;
+    private const double LogicalMarginDip = 12.0;
 
     private readonly AppWindow _appWindow;
     private readonly IntPtr _hwnd;
@@ -24,6 +28,8 @@ public sealed partial class QuickControlsWindow : Window
     private string _lastComboSig = string.Empty;
     private string _miniBarLayoutKey = string.Empty;
     private SolidColorBrush[] _miniBarBrushes = Array.Empty<SolidColorBrush>();
+    private double _lastRasterScale = 1.0;
+    private bool _xamlRootSubscribed;
     private bool _suppressEvents = true;
     private bool _isClosing;
 
@@ -35,7 +41,13 @@ public sealed partial class QuickControlsWindow : Window
         _appWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(_hwnd));
         _appWindow.IsShownInSwitchers = false;
         HideFromTaskbarNative(_hwnd);
-        _appWindow.Resize(new SizeInt32(400, 560));
+
+        // Apply initial DPI-scaled physical pixel size before first show
+        double initialScale = GetWindowDpiScale(_hwnd);
+        _lastRasterScale = initialScale;
+        _appWindow.Resize(new SizeInt32(
+            (int)Math.Round(LogicalWidthDip * initialScale),
+            (int)Math.Round(LogicalHeightDip * initialScale)));
 
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -51,6 +63,11 @@ public sealed partial class QuickControlsWindow : Window
 
         KeepOnTopCheck.IsChecked = AppController.Current.Settings.QuickControlsAlwaysOnTop;
         Activated += OnWindowActivated;
+        QuickRootGrid.Loaded += OnRootLoaded;
+
+        // Touchpad & touchscreen ergonomics: smooth 2-finger wheel brightness + swipe-down to dismiss
+        TouchAndPadInputHelper.AttachSmoothWheelSlider(MasterBrightnessSlider, stepPerDetent: 5.0);
+        TouchAndPadInputHelper.AttachTouchSwipeDownDismiss(QuickHeaderGrid, QuickRootGrid, DismissAnimated);
 
         AppController.Current.Engine.StateChanged += OnEngineChanged;
         AppController.Current.Engine.PreviewUpdated += OnPreviewUpdated;
@@ -58,6 +75,12 @@ public sealed partial class QuickControlsWindow : Window
         {
             _isClosing = true;
             Activated -= OnWindowActivated;
+            QuickRootGrid.Loaded -= OnRootLoaded;
+            if (_xamlRootSubscribed && QuickRootGrid.XamlRoot is not null)
+            {
+                QuickRootGrid.XamlRoot.Changed -= OnXamlRootChanged;
+                _xamlRootSubscribed = false;
+            }
             AppController.Current.Engine.StateChanged -= OnEngineChanged;
             AppController.Current.Engine.PreviewUpdated -= OnPreviewUpdated;
             _miniBarLayoutKey = string.Empty;
@@ -69,50 +92,131 @@ public sealed partial class QuickControlsWindow : Window
         RefreshUi();
     }
 
+    private void OnRootLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!_xamlRootSubscribed && QuickRootGrid.XamlRoot is not null)
+        {
+            _lastRasterScale = QuickRootGrid.XamlRoot.RasterizationScale;
+            QuickRootGrid.XamlRoot.Changed += OnXamlRootChanged;
+            _xamlRootSubscribed = true;
+        }
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        if (_isClosing) return;
+        double newScale = sender.RasterizationScale;
+        if (Math.Abs(newScale - _lastRasterScale) > 0.01)
+        {
+            _lastRasterScale = newScale;
+            PositionRelativeToTray(anchorToTray: false, preserveCurrentMonitor: true);
+        }
+    }
+
     public void ShowAtTrayPosition(bool anchorToTray)
     {
         RefreshUi();
-        PositionRelativeToTray(anchorToTray);
+        PositionRelativeToTray(anchorToTray, preserveCurrentMonitor: false);
         _appWindow.Show();
         Activate();
-        PageTransitionHelper.AnimateSlideFadeIn(QuickRootGrid, fromX: 0, fromY: 14, durationMs: 185);
+        PageTransitionHelper.AnimateWindowOpen(QuickRootGrid, isFlyout: true);
     }
 
-    private void PositionRelativeToTray(bool anchorToTray)
+    private void PositionRelativeToTray(bool anchorToTray, bool preserveCurrentMonitor)
     {
         try
         {
             GetCursorPos(out POINT cursor);
-            IntPtr hMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+            IntPtr hMon = preserveCurrentMonitor
+                ? MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST)
+                : MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
             var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
             if (hMon == IntPtr.Zero || !GetMonitorInfoW(hMon, ref mi)) return;
 
+            double scale = GetMonitorDpiScale(hMon, _hwnd);
+            _lastRasterScale = scale;
+
             var work = mi.rcWork;
-            int w = _appWindow.Size.Width > 0 ? _appWindow.Size.Width : 400;
-            int h = _appWindow.Size.Height > 0 ? _appWindow.Size.Height : 560;
-            const int margin = 12;
+            int workW = Math.Max(1, work.Right - work.Left);
+            int workH = Math.Max(1, work.Bottom - work.Top);
+            int margin = Math.Max(6, (int)Math.Round(LogicalMarginDip * scale));
+
+            int desiredW = (int)Math.Round(LogicalWidthDip * scale);
+            int desiredH = (int)Math.Round(LogicalHeightDip * scale);
+            int w = Math.Min(desiredW, Math.Max(260, workW - margin * 2));
+            int h = Math.Min(desiredH, Math.Max(300, workH - margin * 2));
 
             int x = work.Right - w - margin;
             int y = work.Bottom - h - margin;
 
             if (anchorToTray)
             {
-                x = Math.Clamp(cursor.X - w / 2, work.Left + margin, work.Right - w - margin);
-                if (cursor.X > work.Right - 420 && cursor.Y >= work.Bottom - 160)
-                    x = work.Right - w - margin;
-                if (y < work.Top + margin) y = work.Top + margin;
+                int trayCornerW = (int)Math.Round(420.0 * scale);
+                int trayCornerH = (int)Math.Round(160.0 * scale);
+                bool inBottomRightTray = cursor.X > work.Right - trayCornerW && cursor.Y >= work.Bottom - trayCornerH;
+                if (!inBottomRightTray)
+                {
+                    x = Math.Clamp(cursor.X - w / 2, work.Left + margin, Math.Max(work.Left + margin, work.Right - w - margin));
+                }
+
+                // Support top-docked taskbars cleanly as well
+                if (work.Top > mi.rcMonitor.Top && cursor.Y <= work.Top + trayCornerH)
+                {
+                    y = work.Top + margin;
+                }
             }
 
-            _appWindow.Move(new PointInt32(x, y));
+            x = Math.Clamp(x, work.Left + margin, Math.Max(work.Left + margin, work.Right - w - margin));
+            y = Math.Clamp(y, work.Top + margin, Math.Max(work.Top + margin, work.Bottom - h - margin));
+
+            // Move and apply target-monitor DPI-scaled physical size atomically to avoid multi-DPI jump flicker
+            _appWindow.MoveAndResize(new RectInt32(x, y, w, h));
         }
         catch { }
     }
 
-    private void DismissWindow()
+    private static double GetMonitorDpiScale(IntPtr hMon, IntPtr hwnd)
+    {
+        try
+        {
+            if (hMon != IntPtr.Zero && GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 && dpiX >= 96)
+            {
+                return Math.Clamp(dpiX / 96.0, 1.0, 4.0);
+            }
+        }
+        catch { }
+        return GetWindowDpiScale(hwnd);
+    }
+
+    private static double GetWindowDpiScale(IntPtr hwnd)
+    {
+        try
+        {
+            uint dpi = GetDpiForWindow(hwnd);
+            if (dpi >= 96) return Math.Clamp(dpi / 96.0, 1.0, 4.0);
+        }
+        catch { }
+        return 1.0;
+    }
+
+    public void DismissAnimated()
     {
         if (_isClosing) return;
         _isClosing = true;
-        Close();
+        PageTransitionHelper.AnimateWindowClose(QuickRootGrid, isFlyout: true, () =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try { Close(); } catch { }
+            });
+        });
+    }
+
+    public void DismissImmediate()
+    {
+        if (_isClosing) return;
+        _isClosing = true;
+        try { Close(); } catch { }
     }
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
@@ -122,7 +226,8 @@ public sealed partial class QuickControlsWindow : Window
             && KeepOnTopCheck.IsChecked != true
             && !QuickDeviceCombo.IsDropDownOpen)
         {
-            DismissWindow();
+            AppController.Current.NotifyQuickControlsDeactivatedDismiss();
+            DismissAnimated();
         }
     }
 
@@ -237,7 +342,11 @@ public sealed partial class QuickControlsWindow : Window
                 UpdateModeButtonVisuals(Array.Empty<LightingMode>(), isMixedMultiMode: false);
             }
 
-            FooterConnText.Text = conn > 0 ? $"{conn} connected{(engine.IsGameModeActive ? " · Game" : "")}" : "Disconnected · Eco";
+            FooterConnText.Text = !engine.IsConnectedToEngine
+                ? "Reconnecting..."
+                : (conn > 0
+                    ? $"{conn} connected{(engine.IsGameModeActive ? " · Game" : "")}"
+                    : (engine.IsEcoQosActive ? "Offline · Sleeping" : "Offline"));
 
             // Rebuild uncut 2-column Favorites grid
             FavoritesGrid.Children.Clear();
@@ -273,7 +382,8 @@ public sealed partial class QuickControlsWindow : Window
                         Content = sp,
                         HorizontalAlignment = HorizontalAlignment.Stretch,
                         HorizontalContentAlignment = HorizontalAlignment.Left,
-                        Padding = new Thickness(10, 7, 10, 7)
+                        MinHeight = 38,
+                        Padding = new Thickness(10, 8, 10, 8)
                     };
                     string? targetDev = _selectedTargetId == AllDevicesTag ? null : _selectedTargetId;
                     btn.Click += (_, _) => _ = engine.ApplySceneAsync(sc.Id, targetDev);
@@ -361,13 +471,12 @@ public sealed partial class QuickControlsWindow : Window
 
     private void OnOpenMainClick(object sender, RoutedEventArgs e)
     {
-        DismissWindow();
         AppController.Current.ShowMainWindow();
     }
 
     private void OnEscapePressed(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
     {
-        DismissWindow();
+        DismissAnimated();
         e.Handled = true;
     }
 
@@ -394,7 +503,7 @@ public sealed partial class QuickControlsWindow : Window
             if (dev is not null) dev.Brightness = val;
         }
         AppController.Current.Engine.NotifyManualBrightnessEdit();
-        AppController.Current.Engine.NotifySettingsMutated();
+        AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
     }
 
     private void OnStartStopClick(object sender, RoutedEventArgs e)
@@ -436,7 +545,7 @@ public sealed partial class QuickControlsWindow : Window
         var accentFill = res.TryGetValue("AccentFillColorDefaultBrush", out object af) ? af as Brush : null;
         var onAccentFg = res.TryGetValue("TextOnAccentFillColorPrimaryBrush", out object oaf) ? oaf as Brush : null;
         var accentText = res.TryGetValue("AccentTextFillColorPrimaryBrush", out object at) ? at as Brush : accentFill;
-        var transparentBrush = new SolidColorBrush(Colors.Transparent);
+        var transparentBrush = TransparentBrush;
 
         foreach (var (btn, mode) in buttons)
         {
@@ -496,13 +605,17 @@ public sealed partial class QuickControlsWindow : Window
     }
 
     private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int MDT_EFFECTIVE_DPI = 0;
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public uint cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
 
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 }

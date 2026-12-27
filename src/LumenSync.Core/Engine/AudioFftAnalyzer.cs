@@ -42,6 +42,53 @@ public sealed class AudioFftAnalyzer
     private double _smoothedLevel;
     private double _beatDecay;
 
+    /// <summary>True once all smoothed spectrum/beat/RMS envelopes have decayed cleanly to zero during silence.</summary>
+    public bool IsSettledSilent { get; private set; } = true;
+
+    /// <summary>True if the configured music visual animates continuously over time even when audio is completely silent.</summary>
+    public static bool IsTimeAnimatedWhenSilent(MusicModeSettings settings) =>
+        settings.Style == MusicVisualStyle.Wave || settings.ColorSource == MusicColorSource.BuiltInEffect;
+
+    /// <summary>
+    /// Fast silence-decay step that skips the 1024-point FFT completely when no audio is playing.
+    /// Smoothly decays residual spectrum/beat envelopes to zero, then becomes an O(1) no-op.
+    /// </summary>
+    public AudioAnalysisFrame AnalyzeSilent(MusicModeSettings settings)
+    {
+        if (IsSettledSilent)
+        {
+            return new AudioAnalysisFrame(0, 0, 0, 0, 0, false, _outputBands);
+        }
+
+        double release = Math.Clamp(settings.Release, 0.1, 0.96);
+        double maxResidual = 0;
+        for (int band = 0; band < BandCount; band++)
+        {
+            double v = _smoothedBands[band] * release;
+            if (v < 0.002) v = 0;
+            _smoothedBands[band] = v;
+            _outputBands[band] = v;
+            if (v > maxResidual) maxResidual = v;
+        }
+
+        _energyHistory[_historyIdx] = 0;
+        _historyIdx = (_historyIdx + 1) % _energyHistory.Length;
+
+        _beatDecay *= Math.Clamp(release, 0.5, 0.92);
+        if (_beatDecay < 0.002) _beatDecay = 0;
+
+        _smoothedLevel *= release;
+        if (_smoothedLevel < 0.002) _smoothedLevel = 0;
+
+        if (maxResidual == 0 && _beatDecay == 0 && _smoothedLevel == 0)
+        {
+            Array.Clear(_energyHistory);
+            IsSettledSilent = true;
+        }
+
+        return new AudioAnalysisFrame(_smoothedLevel, 0, 0, 0, _beatDecay, false, _outputBands);
+    }
+
     public AudioAnalysisFrame Analyze(ReadOnlySpan<float> monoSamples, int sampleRate, MusicModeSettings settings)
     {
         int safeRate = sampleRate > 0 ? sampleRate : 48000;
@@ -64,6 +111,12 @@ public sealed class AudioFftAnalyzer
         }
 
         double rms = Math.Sqrt(sumSq / FftSize) * settings.Gain;
+        if (sumSq < 1e-10 || rms < settings.NoiseGate * 0.25)
+        {
+            return AnalyzeSilent(settings);
+        }
+
+        IsSettledSilent = false;
         if (rms < settings.NoiseGate) rms = 0;
 
         FftInPlace(_real, _imag);
@@ -257,17 +310,25 @@ public sealed class AudioFftAnalyzer
         int n = dst.Length;
         if (settings.ColorSource == MusicColorSource.BuiltInEffect)
         {
-            var palette = settings.PaletteHex is { Count: > 0 }
-                ? settings.PaletteHex
-                : new List<string> { settings.PrimaryHex, settings.SecondaryHex };
-            var fxSettings = new EffectModeSettings
+            int palCap = settings.PaletteHex is { Count: > 0 } ? settings.PaletteHex.Count : 2;
+            Span<RgbColor> palBuf = palCap <= 32 ? stackalloc RgbColor[palCap] : new RgbColor[palCap];
+            int palCount = 0;
+            if (settings.PaletteHex is { Count: > 0 })
             {
-                Effect = settings.ReactiveEffect,
-                Speed = 0.45 + audio.BassEnergy * 0.85 + audio.BeatIntensity * 0.35,
-                Scale = 1.0,
-                PaletteHex = palette
-            };
-            EffectRenderer.RenderBuiltInEffect(fxSettings, timeSeconds, dst);
+                for (int i = 0; i < settings.PaletteHex.Count && palCount < palBuf.Length; i++)
+                {
+                    if (RgbColor.TryParseHex(settings.PaletteHex[i], out var c)) palBuf[palCount++] = c;
+                }
+            }
+            if (palCount == 0)
+            {
+                palBuf[0] = primary;
+                palBuf[1] = secondary;
+                palCount = 2;
+            }
+
+            double speed = 0.45 + audio.BassEnergy * 0.85 + audio.BeatIntensity * 0.35;
+            EffectRenderer.RenderBuiltInEffect(settings.ReactiveEffect, speed, 1.0, reverse: false, palBuf[..palCount], timeSeconds, dst);
             return;
         }
 

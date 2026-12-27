@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 using LumenSync.App.Pages;
 using LumenSync.App.Services;
 using LumenSync.Core.Engine;
@@ -18,6 +19,10 @@ namespace LumenSync.App;
 
 public sealed partial class MainWindow : Window
 {
+    private static readonly SolidColorBrush ConnectedDotBrush = new(ColorHelper.FromArgb(255, 34, 197, 94));
+    private static readonly SolidColorBrush DisconnectedDotBrush = new(ColorHelper.FromArgb(255, 130, 140, 155));
+    private static readonly SolidColorBrush SidebarConnectedIconBrush = new(ColorHelper.FromArgb(255, 52, 211, 153));
+
     private readonly AppWindow _appWindow;
     private readonly ObservableCollection<string> _breadcrumbs = new();
     private Action? _inPageBackAction;
@@ -27,8 +32,14 @@ public sealed partial class MainWindow : Window
     private bool _suppressNav = true;
     private bool _suppressHeader = true;
     private bool _isHiddenInTray;
+    private bool _subscriptionsDetached;
+    private bool _isAnimatingClose;
+    private bool _forceImmediateClose;
 
-    public MainWindow(bool startMinimized = false)
+    public string CurrentNavTag => _currentNavTag;
+    public bool IsMinimizedToTaskbar { get; private set; }
+
+    public MainWindow(bool startMinimized = false, string initialNavTag = "home")
     {
         InitializeComponent();
 
@@ -37,12 +48,22 @@ public sealed partial class MainWindow : Window
         IntPtr hwnd = WindowNative.GetWindowHandle(this);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
+        PowerEfficiencyManager.SetDwmTransitionsEnabled(hwnd, PageTransitionHelper.AnimationsEnabled);
 
-        _appWindow.Resize(new SizeInt32(1180, 760));
+        double dpiScale = GetDpiScaleForWindow(hwnd);
+        int initW = (int)Math.Round(1180.0 * dpiScale);
+        int initH = (int)Math.Round(760.0 * dpiScale);
+        var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
+        if (displayArea is not null)
+        {
+            initW = Math.Min(initW, (int)(displayArea.WorkArea.Width * 0.92));
+            initH = Math.Min(initH, (int)(displayArea.WorkArea.Height * 0.92));
+        }
+        _appWindow.Resize(new SizeInt32(initW, initH));
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {
-            presenter.PreferredMinimumWidth = 620;
-            presenter.PreferredMinimumHeight = 520;
+            presenter.PreferredMinimumWidth = (int)Math.Round(620.0 * dpiScale);
+            presenter.PreferredMinimumHeight = (int)Math.Round(520.0 * dpiScale);
         }
 
         string icoPath = Path.Combine(AppController.Current.IconDirectory, "lumensync.ico");
@@ -53,8 +74,21 @@ public sealed partial class MainWindow : Window
 
         PageBreadcrumbBar.ItemsSource = _breadcrumbs;
 
+        // Touchpad & touchscreen ergonomics: smooth wheel brightness + swipe/XButton1 back navigation
+        TouchAndPadInputHelper.AttachSmoothWheelSlider(HeaderBrightnessSlider, stepPerDetent: 5.0);
+        TouchAndPadInputHelper.AttachBackNavigationGestures(
+            RootGrid,
+            canGoBack: () => _inPageBackAction is not null || ContentFrame.CanGoBack,
+            goBack: GoBackFromSubPage);
+
+        _appWindow.Changed += OnAppWindowChanged;
+        _appWindow.Closing += OnAppWindowClosing;
+
         AppController.Current.Engine.StateChanged += OnEngineStateChanged;
         AppController.Current.SelectedDeviceChanged += OnSelectedDeviceChanged;
+        Closed += (_, _) => DetachForDisposal();
+
+        _currentNavTag = string.IsNullOrWhiteSpace(initialNavTag) ? "home" : initialNavTag;
 
         if (startMinimized)
         {
@@ -65,11 +99,78 @@ public sealed partial class MainWindow : Window
         else
         {
             RebuildSidebarItemsIfChanged(force: true);
-            SelectSidebarByTag("home");
-            NavigateToTag("home", forceNavigate: true);
+            SelectSidebarByTag(_currentNavTag);
+            NavigateToTag(_currentNavTag, forceNavigate: true);
             RefreshHeaderAndFooter();
         }
     }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (!args.DidPresenterChange || sender.Presenter is not OverlappedPresenter p) return;
+        bool minimized = p.State == OverlappedPresenterState.Minimized;
+        if (minimized != IsMinimizedToTaskbar)
+        {
+            IsMinimizedToTaskbar = minimized;
+            // Pause Mica backdrop compositing and live IPC preview streaming while minimized to taskbar!
+            AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: minimized);
+            AppController.Current.Engine.SetMainWindowVisibility(!minimized);
+        }
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_forceImmediateClose || !PageTransitionHelper.AnimationsEnabled)
+            return;
+
+        if (_isAnimatingClose)
+        {
+            args.Cancel = true;
+            return;
+        }
+
+        // Play lightweight GPU-composited native Fluent exit animation before closing
+        args.Cancel = true;
+        _isAnimatingClose = true;
+        PageTransitionHelper.AnimateWindowClose(RootGrid, isFlyout: false, () =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _forceImmediateClose = true;
+                Close();
+            });
+        });
+    }
+
+    private void DetachForDisposal()
+    {
+        if (_subscriptionsDetached) return;
+        _subscriptionsDetached = true;
+        _isHiddenInTray = true;
+        _appWindow.Changed -= OnAppWindowChanged;
+        _appWindow.Closing -= OnAppWindowClosing;
+        AppController.Current.Engine.StateChanged -= OnEngineStateChanged;
+        AppController.Current.SelectedDeviceChanged -= OnSelectedDeviceChanged;
+        _inPageBackAction = null;
+        ContentFrame.BackStack.Clear();
+        ContentFrame.Content = null;
+        NavView.MenuItems.Clear();
+        SystemBackdrop = null;
+    }
+
+    private static double GetDpiScaleForWindow(IntPtr hwnd)
+    {
+        try
+        {
+            uint dpi = GetDpiForWindow(hwnd);
+            if (dpi >= 96) return Math.Clamp(dpi / 96.0, 1.0, 4.0);
+        }
+        catch { }
+        return 1.0;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     public void HideToTray()
     {
@@ -86,9 +187,11 @@ public sealed partial class MainWindow : Window
     public void RestoreAndBringToFront()
     {
         _isHiddenInTray = false;
-        SystemBackdrop ??= new MicaBackdrop { Kind = MicaKind.BaseAlt };
+        IsMinimizedToTaskbar = false;
+        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false);
         _appWindow.Show();
         Activate();
+        PageTransitionHelper.AnimateWindowOpen(RootGrid, isFlyout: false);
         RebuildSidebarItemsIfChanged(force: false);
         if (ContentFrame.Content is null)
         {
@@ -101,8 +204,8 @@ public sealed partial class MainWindow : Window
 
     public void ForceClose()
     {
-        AppController.Current.Engine.StateChanged -= OnEngineStateChanged;
-        AppController.Current.SelectedDeviceChanged -= OnSelectedDeviceChanged;
+        _forceImmediateClose = true;
+        DetachForDisposal();
         Close();
     }
 
@@ -188,7 +291,7 @@ public sealed partial class MainWindow : Window
                         {
                             Glyph = glyph,
                             Foreground = s.Status == ConnectionStatus.Connected
-                                ? new SolidColorBrush(ColorHelper.FromArgb(255, 52, 211, 153))
+                                ? SidebarConnectedIconBrush
                                 : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
                         }
                     };
@@ -418,7 +521,7 @@ public sealed partial class MainWindow : Window
             var engine = AppController.Current.Engine;
             var snaps = engine.GetDeviceSnapshots();
             int connected = engine.ConnectedDeviceCount;
-            bool eco = PowerEfficiencyManager.IsEcoQosActive;
+            bool eco = engine.IsEcoQosActive;
             bool game = engine.IsGameModeActive;
 
             var selDev = AppController.Current.GetSelectedDevice();
@@ -435,20 +538,24 @@ public sealed partial class MainWindow : Window
 
             if (activeSnap is not null && activeSnap.Status == ConnectionStatus.Connected)
             {
-                HeaderStatusDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 34, 197, 94));
+                HeaderStatusDot.Fill = ConnectedDotBrush;
                 HeaderStatusText.Text = activeSnap.Transport == DeviceTransport.RobobloqUsb ? "USB connected" : "BLE connected";
             }
             else
             {
-                HeaderStatusDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 130, 140, 155));
+                HeaderStatusDot.Fill = DisconnectedDotBrush;
                 HeaderStatusText.Text = activeSnap?.Status.ToString() ?? "Not connected";
             }
 
-            if (connected == 0)
+            if (!engine.IsConnectedToEngine)
+            {
+                FooterSummaryText.Text = "Reconnecting to lighting engine...";
+            }
+            else if (connected == 0)
             {
                 FooterSummaryText.Text = eco
-                    ? "Disconnected · Efficiency Mode active"
-                    : "Disconnected · Preview only";
+                    ? "Offline · Sleeping"
+                    : "Offline · Preview only";
             }
             else if (!engine.AnyLightOn)
             {
@@ -489,7 +596,7 @@ public sealed partial class MainWindow : Window
         if (dev is null) return;
         dev.Brightness = (int)e.NewValue;
         AppController.Current.Engine.NotifyManualBrightnessEdit();
-        AppController.Current.Engine.NotifySettingsMutated();
+        AppController.Current.Engine.NotifySettingsMutated(debounceSave: true);
     }
 
     private void OnHeaderGameModeClick(object sender, RoutedEventArgs e)
@@ -528,9 +635,14 @@ public sealed partial class MainWindow : Window
     {
         var engine = AppController.Current.Engine;
         var snaps = engine.GetDeviceSnapshots();
+        string capInfo = engine.CaptureProcessId > 0
+            ? $"PID {engine.CaptureProcessId} (restarts: {engine.CaptureRestartCount})"
+            : "Stopped (0 MB RAM / 0% GPU)";
         var lines = new List<string>
         {
-            $"Efficiency Mode (EcoQoS): {(PowerEfficiencyManager.IsEcoQosActive ? "Active" : "Standard")}",
+            $"Process Isolation: UI PID {Environment.ProcessId} · Engine PID {(engine.EngineProcessId > 0 ? engine.EngineProcessId : "Reconnecting")}",
+            $"Capture Worker: {capInfo}",
+            $"Efficiency Mode (EcoQoS): {(engine.IsEcoQosActive ? "Active" : "Standard")}",
             $"Capture Backend: {engine.ActiveCaptureBackend}",
             $"Game Mode: {(engine.IsGameModeActive ? $"Active ({engine.ActiveGameProcess ?? "Manual"})" : "Off")}",
             ""
@@ -550,7 +662,7 @@ public sealed partial class MainWindow : Window
     private void OnFooterExportReportClick(object sender, RoutedEventArgs e)
     {
         var engine = AppController.Current.Engine;
-        string json = SettingsStore.BuildPrivacyScrubbedDiagnostics(engine.Settings, engine.GetDeviceSnapshots(), PowerEfficiencyManager.IsEcoQosActive);
+        string json = SettingsStore.BuildPrivacyScrubbedDiagnostics(engine.Settings, engine.GetDeviceSnapshots(), engine.IsEcoQosActive);
         string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         string dir = Directory.Exists(downloads) ? downloads : SettingsStore.DataDirectory;
         File.WriteAllText(Path.Combine(dir, $"lumensync-report-{DateTime.Now:yyyyMMdd-HHmm}.json"), json);

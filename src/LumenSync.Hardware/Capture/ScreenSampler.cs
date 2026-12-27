@@ -43,11 +43,23 @@ public sealed class ScreenSampler : IDisposable
 
     private static volatile GammaLutEntry? s_gammaLut;
 
+    private readonly record struct CaptureGeometryKey(
+        ScreenCaptureSourceKind SourceKind,
+        int DisplayIndex,
+        long TargetWindowHwnd,
+        double CropLeft,
+        double CropTop,
+        double CropRight,
+        double CropBottom,
+        bool BlackBarDetection,
+        int BlackBarThreshold);
+
     private readonly global::System.Threading.Lock _captureLock = new();
     private readonly SampledScreenGrid _grid = new();
     private readonly DxgiScreenDuplicator _dxgi = new();
     private List<DisplayInfo>? _cachedDisplays;
     private long _displaysCachedAtTicks;
+    private CaptureGeometryKey? _lastCaptureKey;
     private IntPtr _memDc;
     private IntPtr _dibBitmap;
     private IntPtr _oldBitmap;
@@ -71,6 +83,8 @@ public sealed class ScreenSampler : IDisposable
             ReleaseGdiSurfaceUnsafe();
             ActiveBackendName = "Idle";
             _grid.HasValidFrame = false;
+            _lastCaptureKey = null;
+            _cachedDisplays = null;
         }
     }
 
@@ -127,20 +141,47 @@ public sealed class ScreenSampler : IDisposable
     }
 
     public SampledScreenGrid Capture(ScreenModeSettings settings, bool preferDxgi = true)
+        => Capture(settings, preferDxgi, out _);
+
+    public SampledScreenGrid Capture(ScreenModeSettings settings, bool preferDxgi, out bool frameChanged)
     {
         lock (_captureLock)
         {
-            _grid.HasValidFrame = false;
-            if (_disposed) return _grid;
+            frameChanged = false;
+            if (_disposed)
+            {
+                _grid.HasValidFrame = false;
+                return _grid;
+            }
+
+            var key = new CaptureGeometryKey(
+                settings.SourceKind,
+                settings.DisplayIndex,
+                settings.TargetWindowHwnd,
+                settings.CropLeft,
+                settings.CropTop,
+                settings.CropRight,
+                settings.CropBottom,
+                settings.BlackBarDetection,
+                settings.BlackBarThreshold);
+            bool configChanged = _lastCaptureKey != key;
+            _lastCaptureKey = key;
 
             // Prefer GPU-accelerated DXGI Desktop Duplication for Full Display (ideal for Game Mode & DX11/12/Vulkan)
             if (preferDxgi && settings.SourceKind == ScreenCaptureSourceKind.FullDisplay)
             {
-                if (_dxgi.TryCaptureIntoGrid(settings.DisplayIndex, _grid.Pixels, SampledScreenGrid.GridW, SampledScreenGrid.GridH))
+                if (_dxgi.TryCaptureIntoGrid(settings.DisplayIndex, _grid.Pixels, SampledScreenGrid.GridW, SampledScreenGrid.GridH, out bool dxgiChanged))
                 {
-                    ActiveBackendName = "DXGI Desktop Duplication (GPU)";
-                    AnalyzeGridPixels(settings);
+                    ActiveBackendName = _dxgi.IsUsingGpuDownscale
+                        ? "DXGI Desktop Duplication (GPU Downscale)"
+                        : "DXGI Desktop Duplication (GPU)";
+                    bool needsAnalyze = dxgiChanged || configChanged || !_grid.HasValidFrame;
+                    if (needsAnalyze)
+                    {
+                        AnalyzeGridPixels(settings);
+                    }
                     _grid.HasValidFrame = true;
+                    frameChanged = needsAnalyze;
                     return _grid;
                 }
             }
@@ -193,11 +234,21 @@ public sealed class ScreenSampler : IDisposable
                 ok = BlitFromDesktop(srcX, srcY, srcW, srcH);
             }
 
-            if (!ok || _dibBits == IntPtr.Zero) return _grid;
+            if (!ok || _dibBits == IntPtr.Zero)
+            {
+                _grid.HasValidFrame = false;
+                return _grid;
+            }
 
             ActiveBackendName = "Win32 Desktop StretchBlt";
-            ReadPixelsAndAnalyze(settings);
+            bool gdiChanged = ReadPixelsAndCheckChanged(!_grid.HasValidFrame);
+            bool needsGdiAnalyze = gdiChanged || configChanged || !_grid.HasValidFrame;
+            if (needsGdiAnalyze)
+            {
+                AnalyzeGridPixels(settings);
+            }
             _grid.HasValidFrame = true;
+            frameChanged = needsGdiAnalyze;
             return _grid;
         }
     }
@@ -432,18 +483,29 @@ public sealed class ScreenSampler : IDisposable
         }
     }
 
-    private unsafe void ReadPixelsAndAnalyze(ScreenModeSettings settings)
+    private unsafe bool ReadPixelsAndCheckChanged(bool forceChanged)
     {
         byte* ptr = (byte*)_dibBits;
         int total = SampledScreenGrid.GridW * SampledScreenGrid.GridH;
+        var pixels = _grid.Pixels;
+        bool anyDiff = forceChanged;
         for (int i = 0; i < total; i++)
         {
             byte b = ptr[i * 4 + 0];
             byte g = ptr[i * 4 + 1];
             byte r = ptr[i * 4 + 2];
-            _grid.Pixels[i] = new RgbColor(r, g, b);
+            var col = new RgbColor(r, g, b);
+            ref var slot = ref pixels[i];
+            if (!anyDiff &&
+                (Math.Abs(slot.R - col.R) > 1 ||
+                 Math.Abs(slot.G - col.G) > 1 ||
+                 Math.Abs(slot.B - col.B) > 1))
+            {
+                anyDiff = true;
+            }
+            slot = col;
         }
-        AnalyzeGridPixels(settings);
+        return anyDiff;
     }
 
     private void AnalyzeGridPixels(ScreenModeSettings settings)
@@ -469,19 +531,22 @@ public sealed class ScreenSampler : IDisposable
         _grid.ActiveLeft = left;
         _grid.ActiveRight = right;
 
-        // Weighted dominant color (favors saturated colors slightly for vivid ambient sync)
+        // Weighted dominant color using fast integer math (favors saturated colors slightly for vivid ambient sync)
+        // weight = 90 + (maxC - minC) ~ 0.35..1.35 * 255
         ReadOnlySpan<RgbColor> pixels = _grid.Pixels;
-        double wr = 0, wg = 0, wb = 0, wTotal = 0;
+        long wr = 0, wg = 0, wb = 0, wTotal = 0;
         for (int y = top; y <= bottom; y++)
         {
             int row = y * SampledScreenGrid.GridW;
             for (int x = left; x <= right; x++)
             {
                 var p = pixels[row + x];
-                int maxC = Math.Max(p.R, Math.Max(p.G, p.B));
-                int minC = Math.Min(p.R, Math.Min(p.G, p.B));
-                double satWeight = 0.35 + (maxC - minC) / 255.0;
-                wr += p.R * satWeight; wg += p.G * satWeight; wb += p.B * satWeight;
+                int maxC = p.R >= p.G ? (p.R >= p.B ? p.R : p.B) : (p.G >= p.B ? p.G : p.B);
+                int minC = p.R <= p.G ? (p.R <= p.B ? p.R : p.B) : (p.G <= p.B ? p.G : p.B);
+                int satWeight = 90 + (maxC - minC);
+                wr += (long)p.R * satWeight;
+                wg += (long)p.G * satWeight;
+                wb += (long)p.B * satWeight;
                 wTotal += satWeight;
             }
         }
@@ -550,13 +615,7 @@ public sealed class ScreenSampler : IDisposable
         if (!hasSatAdjust && !hasGamma && !hasBalance)
             return c;
 
-        RgbColor boosted = c;
-        if (hasSatAdjust)
-        {
-            var (h, sat, val) = c.ToHsv();
-            sat = Math.Clamp(sat * s.Saturation, 0, 1);
-            boosted = RgbColor.FromHsv(h, sat, val);
-        }
+        RgbColor boosted = hasSatAdjust ? c.ScaleSaturation(s.Saturation) : c;
 
         if (!hasGamma && !hasBalance)
             return boosted;

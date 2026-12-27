@@ -108,19 +108,31 @@ public static class EffectRenderer
 
     public static void RenderBuiltInEffect(EffectModeSettings settings, double timeSeconds, Span<RgbColor> leds)
     {
-        int n = leds.Length;
-        if (n == 0) return;
-
         Span<RgbColor> paletteBuf = settings.PaletteHex.Count <= 32
             ? stackalloc RgbColor[Math.Max(1, settings.PaletteHex.Count)]
             : new RgbColor[settings.PaletteHex.Count];
         ReadOnlySpan<RgbColor> palette = ParsePalette(settings.PaletteHex, paletteBuf);
-        double dir = settings.Reverse ? -1.0 : 1.0;
-        double speed = Math.Clamp(settings.Speed, 0.05, 3.0);
-        double scale = Math.Clamp(settings.Scale, 0.25, 4.0);
+        RenderBuiltInEffect(settings.Effect, settings.Speed, settings.Scale, settings.Reverse, palette, timeSeconds, leds);
+    }
+
+    public static void RenderBuiltInEffect(
+        BuiltInEffectKind effect,
+        double rawSpeed,
+        double rawScale,
+        bool reverse,
+        ReadOnlySpan<RgbColor> palette,
+        double timeSeconds,
+        Span<RgbColor> leds)
+    {
+        int n = leds.Length;
+        if (n == 0 || palette.Length == 0) return;
+
+        double dir = reverse ? -1.0 : 1.0;
+        double speed = Math.Clamp(rawSpeed, 0.05, 3.0);
+        double scale = Math.Clamp(rawScale, 0.25, 4.0);
         double phase = timeSeconds * speed * dir;
 
-        switch (settings.Effect)
+        switch (effect)
         {
             case BuiltInEffectKind.ColorFlow:
                 for (int i = 0; i < n; i++)

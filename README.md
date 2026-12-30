@@ -202,11 +202,13 @@ lumensync/
 ├── LICENSE
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
-│   └── ISSUE_TEMPLATE/
-│       ├── bug_report.md
-│       ├── feature_request.md
-│       ├── hardware_support.md
-│       └── config.yml
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.md
+│   │   ├── feature_request.md
+│   │   ├── hardware_support.md
+│   │   └── config.yml
+│   └── workflows/
+│       └── release.yml                  # Automated Windows x64 test, build, packaging & GitHub Release workflow
 ├── installer/
 │   ├── LumenSync.iss                    # Inno Setup 6.7+ per-user Windows 11 dark-mode installer
 │   ├── build-installer.ps1              # Automated trimmed Release build, smoke test & ISCC packager
@@ -405,6 +407,18 @@ dotnet publish src\LumenSync.App\LumenSync.App.csproj `
 ```
 
 > **Note:** Even with `-p:SelfContained=true`, `WindowsAppSDKSelfContained` defaults to `false` in `LumenSync.App.csproj`. Add `-p:WindowsAppSDKSelfContained=true` if you also want to bundle the Windows App Runtime inside `dist\publish`.
+
+#### C. Automated GitHub Releases (GitHub Actions)
+
+GitHub Releases are automated via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+- **Tag-triggered:** Push any SemVer tag prefixed with `v` (for example `v1.0.0`, `v1.1.0`, or `v1.2.0-rc.1`) — directly to GitHub or mirrored automatically from Bitbucket via `bitbucket-pipelines.yml`.
+- **Manual trigger:** Run **Actions → Release → Run workflow** in GitHub to build and publish (or update) a release, optionally as a draft or prerelease.
+
+The workflow runs the `LumenSync.Tests` suite on `windows-latest`, builds the trimmed Release bundle and Inno Setup dark-mode installer, packages a compact portable `.zip`, generates `SHA256SUMS.txt` and release notes (from the matching `CHANGELOG.md` entry, falling back to GitHub auto-generated notes), and publishes all assets to the GitHub Release:
+- `LumenSync-Setup-<version>-x64.exe`
+- `LumenSync-Portable-<version>-x64.zip`
+- `SHA256SUMS.txt`
 
 ---
 

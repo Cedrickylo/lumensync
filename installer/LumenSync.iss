@@ -4,7 +4,9 @@
 ; ============================================================================
 
 #define AppName "LumenSync"
-#define AppVersion "1.0.0"
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
 #define AppPublisher "LumenSync"
 #define AppExeName "LumenSync.exe"
 #define AppId "{{6B4E2C91-9A74-4D53-9F0E-1D7B23C84A12}"

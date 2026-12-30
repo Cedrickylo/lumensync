@@ -5,7 +5,14 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="LumenSync Quick Controls">
 
-    <Grid x:Name="QuickRootGrid" Padding="16" RowSpacing="10" KeyboardAcceleratorPlacementMode="Hidden">
+    <Grid x:Name="QuickWindowRoot" Background="Transparent">
+        <!-- Z-index 0 solid fallback layer for smooth, flicker-free Mica <-> Solid crossfades -->
+        <Border x:Name="BackdropFallbackLayer"
+                IsHitTestVisible="False"
+                Opacity="0"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+
+        <Grid x:Name="QuickRootGrid" Padding="16" RowSpacing="10" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="Escape" Invoked="OnEscapePressed" />
         </Grid.KeyboardAccelerators>
@@ -127,5 +134,6 @@
                            TextTrimming="CharacterEllipsis" Typography.NumeralAlignment="Tabular" Style="{StaticResource MutedCaptionStyle}" />
             </Grid>
         </Border>
+    </Grid>
     </Grid>
 </Window>

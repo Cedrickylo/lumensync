@@ -30,9 +30,12 @@ public sealed class AppController : IAsyncDisposable
     private static readonly UISettings s_uiSettings = new();
 
     private readonly RemoteEngineClient _remoteEngine;
+    private readonly BackdropTransitionController _backdropTransitions = new();
     private readonly CancellationTokenSource _uiPipeCts = new();
     private CancellationTokenSource? _warmIdleCts;
     private Task? _uiPipeTask;
+    private bool _powerEventsSubscribed;
+    private bool _uiAdvancedEffectsSubscribed;
 
     public AppSettings Settings => _remoteEngine.Settings;
     public ILumenSyncEngine Engine => _remoteEngine;
@@ -81,6 +84,16 @@ public sealed class AppController : IAsyncDisposable
 
     public async Task InitializeAsync(bool startQuickOnly, bool startQuickPrewarm = false)
     {
+        // Start Windows 11 24H2+ Energy Saver & legacy Battery Saver monitoring BEFORE creating any window,
+        // waiting briefly (~150ms) for the initial GUID_ENERGY_SAVER_STATUS callback so startup snaps accurately.
+        PowerEfficiencyManager.StartEnergySaverMonitoring(initialWaitMs: 150);
+        SubscribePowerAndVisualEvents();
+
+        if (PowerEfficiencyManager.IsEnergySaverActive())
+        {
+            PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
+        }
+
         var initialTheme = Settings.Theme;
         var initialAccent = Settings.Accent;
 
@@ -181,6 +194,10 @@ public sealed class AppController : IAsyncDisposable
             case "ApplyTheme":
                 ApplyThemeEverywhere();
                 break;
+            case "PowerStatusChanged":
+                PowerEfficiencyManager.InvalidatePowerStatusCache();
+                ApplyPowerSavingStateEverywhere();
+                break;
             case "Quit":
                 UiDispatcher.TryEnqueue(ExitUiProcessOnly);
                 break;
@@ -215,7 +232,7 @@ public sealed class AppController : IAsyncDisposable
             _mainWindow = new MainWindow(startMinimized, Engine.LastMainNavTag);
             _mainWindow.Closed += OnMainWindowClosed;
             ApplyThemeToWindow(_mainWindow);
-            ApplyBackdropToWindow(_mainWindow);
+            ApplyBackdropToWindow(_mainWindow, minimizedOrPaused: startMinimized, snapImmediately: true);
             return true;
         }
         return false;
@@ -239,7 +256,10 @@ public sealed class AppController : IAsyncDisposable
     }
 
     public bool ShouldKeepQuickControlsWarm()
-        => !_isExiting && Settings.EnableQuickControls && Settings.QuickControlsWarmMode != QuickControlsWarmMode.ExitImmediately;
+        => !_isExiting
+        && !PowerEfficiencyManager.IsEnergySaverActive()
+        && Settings.EnableQuickControls
+        && Settings.QuickControlsWarmMode != QuickControlsWarmMode.ExitImmediately;
 
     public void ApplyQuickControlsPreference()
     {
@@ -311,7 +331,7 @@ public sealed class AppController : IAsyncDisposable
         _quickWindow = new Windows.QuickControlsWindow();
         _quickWindow.Closed += OnQuickWindowClosed;
         ApplyThemeToWindow(_quickWindow);
-        ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: true);
+        ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: true, snapImmediately: true);
     }
 
     private void OnQuickWindowClosed(object sender, WindowEventArgs args)
@@ -336,7 +356,14 @@ public sealed class AppController : IAsyncDisposable
     private void WakeUiProcessPerformance()
     {
         CancelWarmIdleTimer();
-        PowerEfficiencyManager.SetEfficiencyMode(false);
+        if (PowerEfficiencyManager.IsEnergySaverActive())
+        {
+            PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
+        }
+        else
+        {
+            PowerEfficiencyManager.SetEfficiencyMode(false, dropPriorityToIdle: false, ignoreTimerResolution: true);
+        }
     }
 
     private void CancelWarmIdleTimer()
@@ -427,23 +454,137 @@ public sealed class AppController : IAsyncDisposable
         });
     }
 
-    public bool ShouldUseMicaBackdrop()
-        => Settings.EnableMicaBackdrop
-        && PageTransitionHelper.TransparencyEnabled
-        && PowerEfficiencyManager.IsSystemTransparencyEnabled();
+    private void SubscribePowerAndVisualEvents()
+    {
+        if (_powerEventsSubscribed) return;
+        _powerEventsSubscribed = true;
+        PowerEfficiencyManager.EnergySaverChanged += OnEnergySaverChanged;
+        try
+        {
+            s_uiSettings.AdvancedEffectsEnabledChanged += OnUiVisualSettingsChanged;
+            _uiAdvancedEffectsSubscribed = true;
+        }
+        catch { }
+    }
 
-    public void ApplyBackdropEverywhere()
+    private void UnsubscribePowerAndVisualEvents()
+    {
+        if (!_powerEventsSubscribed) return;
+        _powerEventsSubscribed = false;
+        PowerEfficiencyManager.EnergySaverChanged -= OnEnergySaverChanged;
+        if (_uiAdvancedEffectsSubscribed)
+        {
+            try { s_uiSettings.AdvancedEffectsEnabledChanged -= OnUiVisualSettingsChanged; } catch { }
+            _uiAdvancedEffectsSubscribed = false;
+        }
+    }
+
+    private void OnEnergySaverChanged(bool _) => ApplyPowerSavingStateEverywhere();
+    private void OnUiVisualSettingsChanged(UISettings sender, object args) => ApplyPowerSavingStateEverywhere();
+
+    public void ApplyPowerSavingStateEverywhere()
     {
         UiDispatcher.TryEnqueue(() =>
         {
-            if (_mainWindow is not null) ApplyBackdropToWindow(_mainWindow, _mainWindow.IsMinimizedToTaskbar);
-            if (_quickWindow is not null) ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: !_quickWindow.IsShown);
+            if (_isExiting) return;
+
+            bool energySaver = PowerEfficiencyManager.IsEnergySaverActive();
+            bool animEnabled = PageTransitionHelper.AnimationsEnabled;
+
+            if (_mainWindow is not null)
+            {
+                PowerEfficiencyManager.SetDwmTransitionsEnabled(WindowNative.GetWindowHandle(_mainWindow), animEnabled);
+                ApplyBackdropToWindow(_mainWindow, _mainWindow.IsMinimizedToTaskbar, snapImmediately: false);
+            }
+
+            if (_quickWindow is not null)
+            {
+                PowerEfficiencyManager.SetDwmTransitionsEnabled(WindowNative.GetWindowHandle(_quickWindow), animEnabled);
+                ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: !_quickWindow.IsShown, snapImmediately: !_quickWindow.IsShown);
+            }
+
+            if (energySaver)
+            {
+                // Keep UI in EcoQoS + IDLE priority + ignore timer resolution while Energy Saver is active
+                PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
+
+                // If Quick Controls is parked hidden in tray, exit the warm UI process immediately (0 MB RAM / 0% GPU)
+                if (_mainWindow is null && _quickWindow is { IsShown: false })
+                {
+                    ExitUiProcessOnly();
+                    return;
+                }
+
+                // Trim working set once after a brief settle if no backdrop detach trim will fire
+                if (_mainWindow is null || _mainWindow.SystemBackdrop is null)
+                {
+                    _ = Task.Run(() => PowerEfficiencyManager.TrimWorkingSet(compactLoh: false));
+                }
+            }
+            else if (_mainWindow is not null || _quickWindow is { IsShown: true })
+            {
+                // Energy Saver turned off: immediately restore full responsiveness (zero exit hysteresis)
+                PowerEfficiencyManager.SetEfficiencyMode(false, dropPriorityToIdle: false, ignoreTimerResolution: true);
+            }
         });
     }
 
-    public void ApplyBackdropToWindow(Window window, bool minimizedOrPaused = false)
+    public bool ShouldUseMicaBackdrop(bool minimizedOrPaused = false)
     {
-        bool useMica = !minimizedOrPaused && ShouldUseMicaBackdrop();
+        bool advancedEffects = true;
+        try { advancedEffects = s_uiSettings.AdvancedEffectsEnabled; } catch { }
+
+        return PowerBudgetPolicy.ShouldEnableBackdropTransparency(
+            userMicaEnabled: Settings.EnableMicaBackdrop,
+            uiAdvancedEffectsEnabled: advancedEffects,
+            registryTransparencyEnabled: PowerEfficiencyManager.IsSystemTransparencyEnabled(),
+            isEnergySaverActive: PowerEfficiencyManager.IsEnergySaverActive(),
+            isHighContrastActive: PowerEfficiencyManager.IsHighContrastActive(),
+            minimizedOrPaused: minimizedOrPaused);
+    }
+
+    public void ApplyBackdropEverywhere(bool snapImmediately = false)
+    {
+        UiDispatcher.TryEnqueue(() =>
+        {
+            if (_mainWindow is not null) ApplyBackdropToWindow(_mainWindow, _mainWindow.IsMinimizedToTaskbar, snapImmediately);
+            if (_quickWindow is not null) ApplyBackdropToWindow(_quickWindow, minimizedOrPaused: !_quickWindow.IsShown, snapImmediately: snapImmediately || !_quickWindow.IsShown);
+        });
+    }
+
+    public void DetachBackdropForWindow(Window window)
+    {
+        _backdropTransitions.Detach(window);
+    }
+
+    public void ApplyBackdropToWindow(Window window, bool minimizedOrPaused = false, bool snapImmediately = false)
+    {
+        bool useMica = ShouldUseMicaBackdrop(minimizedOrPaused);
+        bool highContrast = PowerEfficiencyManager.IsHighContrastActive();
+
+        Border? fallbackLayer = window switch
+        {
+            MainWindow mw => mw.BackdropFallbackElement,
+            Windows.QuickControlsWindow qw => qw.BackdropFallbackElement,
+            _ => null
+        };
+
+        if (fallbackLayer is not null)
+        {
+            Action? onDetached = PowerEfficiencyManager.IsEnergySaverActive()
+                ? () => _ = Task.Run(() => PowerEfficiencyManager.TrimWorkingSet(compactLoh: false))
+                : null;
+
+            _backdropTransitions.Apply(
+                window,
+                fallbackLayer,
+                useTransparency: useMica,
+                isHighContrast: highContrast,
+                snapImmediately: snapImmediately || minimizedOrPaused,
+                onBackdropDetached: onDetached);
+            return;
+        }
+
         if (useMica)
         {
             if (window.SystemBackdrop is not MicaBackdrop)
@@ -463,9 +604,13 @@ public sealed class AppController : IAsyncDisposable
             }
             if (window.Content is Panel rootPanel)
             {
-                if (Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object brushObj) && brushObj is Brush solidBrush)
+                if (!highContrast && Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object brushObj) && brushObj is Brush solidBrush)
                 {
                     rootPanel.Background = solidBrush;
+                }
+                else
+                {
+                    rootPanel.ClearValue(Panel.BackgroundProperty);
                 }
             }
         }
@@ -673,6 +818,8 @@ public sealed class AppController : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        UnsubscribePowerAndVisualEvents();
+        PowerEfficiencyManager.StopEnergySaverMonitoring();
         CancelWarmIdleTimer();
         _uiPipeCts.Cancel();
         if (_uiPipeTask is not null)

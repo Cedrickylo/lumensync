@@ -1,4 +1,5 @@
 using System.Numerics;
+using LumenSync.Hardware.System;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
@@ -10,15 +11,16 @@ namespace LumenSync.App.Services;
 /// <summary>
 /// App-wide Windows 11 Fluent transitions and GPU-composited native window open/close animations.
 /// Uses Microsoft.UI.Composition (runs on the native Windows DWM compositor thread at near-zero CPU)
-/// and automatically disables all motion when Windows' "Animation effects" setting is turned off.
+/// and automatically disables all motion when Windows' "Animation effects" setting is turned off
+/// or when Windows Energy Saver is active.
 /// </summary>
 public static class PageTransitionHelper
 {
     private static readonly UISettings _uiSettings = new();
 
-    public static bool AnimationsEnabled => _uiSettings.AnimationsEnabled;
+    public static bool AnimationsEnabled => _uiSettings.AnimationsEnabled && !PowerEfficiencyManager.IsEnergySaverActive();
 
-    public static bool TransparencyEnabled => _uiSettings.AdvancedEffectsEnabled;
+    public static bool TransparencyEnabled => _uiSettings.AdvancedEffectsEnabled && !PowerEfficiencyManager.IsEnergySaverActive();
 
     /// <summary>Standard Fluent top-level page entrance transition (vertical subtle rise + fade).</summary>
     public static NavigationTransitionInfo GetEntranceTransition()

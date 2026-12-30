@@ -76,6 +76,8 @@ public sealed class NativeWin32TrayHost : IDisposable
     private static readonly Guid GUID_CONSOLE_DISPLAY_STATE = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
     private static readonly Guid GUID_DEVINTERFACE_HID = new("4D1E55B2-F16F-11CF-88CB-001111000030");
     private IntPtr _displayPowerNotifyHandle;
+    private IntPtr _energySaverPowerNotifyHandle;
+    private IntPtr _powerSavingPowerNotifyHandle;
     private IntPtr _hidDeviceNotifyHandle;
 
     private readonly string _iconDir;
@@ -268,6 +270,10 @@ public sealed class NativeWin32TrayHost : IDisposable
         WTSRegisterSessionNotification(_hwnd, NOTIFY_FOR_THIS_SESSION);
         Guid dispGuid = GUID_CONSOLE_DISPLAY_STATE;
         _displayPowerNotifyHandle = RegisterPowerSettingNotification(_hwnd, ref dispGuid, 0);
+        Guid esGuid = PowerEfficiencyManager.GuidEnergySaverStatus;
+        _energySaverPowerNotifyHandle = RegisterPowerSettingNotification(_hwnd, ref esGuid, 0);
+        Guid psGuid = PowerEfficiencyManager.GuidPowerSavingStatus;
+        _powerSavingPowerNotifyHandle = RegisterPowerSettingNotification(_hwnd, ref psGuid, 0);
 
         // Subscribe directly to HID device arrival/removal so USB hot-plug resumes immediately
         var devFilter = new DEV_BROADCAST_DEVICEINTERFACE
@@ -590,6 +596,12 @@ public sealed class NativeWin32TrayHost : IDisposable
                     bool displayOff = pbs.Data == 0;
                     DisplaySleepChanged?.Invoke(displayOff);
                 }
+                else if (pbs.PowerSetting == PowerEfficiencyManager.GuidEnergySaverStatus
+                      || pbs.PowerSetting == PowerEfficiencyManager.GuidPowerSavingStatus)
+                {
+                    PowerEfficiencyManager.InvalidatePowerStatusCache();
+                    PowerStatusChanged?.Invoke();
+                }
             }
             return IntPtr.Zero;
         }
@@ -694,6 +706,16 @@ public sealed class NativeWin32TrayHost : IDisposable
             {
                 UnregisterPowerSettingNotification(_displayPowerNotifyHandle);
                 _displayPowerNotifyHandle = IntPtr.Zero;
+            }
+            if (_energySaverPowerNotifyHandle != IntPtr.Zero)
+            {
+                UnregisterPowerSettingNotification(_energySaverPowerNotifyHandle);
+                _energySaverPowerNotifyHandle = IntPtr.Zero;
+            }
+            if (_powerSavingPowerNotifyHandle != IntPtr.Zero)
+            {
+                UnregisterPowerSettingNotification(_powerSavingPowerNotifyHandle);
+                _powerSavingPowerNotifyHandle = IntPtr.Zero;
             }
             if (_hidDeviceNotifyHandle != IntPtr.Zero)
             {

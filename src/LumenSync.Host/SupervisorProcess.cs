@@ -76,8 +76,15 @@ internal static partial class SupervisorProcess
             s_lastHotkeySig = BuildHotkeySignature(s_cachedTray.Scenes);
         }
 
+        // Start Windows 11 24H2+ Energy Saver monitoring so Supervisor & tray react immediately
+        PowerEfficiencyManager.StartEnergySaverMonitoring(initialWaitMs: 100);
+        PowerEfficiencyManager.EnergySaverChanged += OnEnergySaverChanged;
+
         // Permanent Efficiency Mode (EcoQoS) + initial working-set trim for near-zero idle RAM/CPU
-        PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: false);
+        PowerEfficiencyManager.SetEfficiencyMode(
+            true,
+            dropPriorityToIdle: PowerEfficiencyManager.IsEnergySaverActive(),
+            ignoreTimerResolution: true);
         _ = Task.Run(async () =>
         {
             await Task.Delay(1500).ConfigureAwait(false);
@@ -88,14 +95,18 @@ internal static partial class SupervisorProcess
         Task superviseTask = Task.Run(() => SuperviseEngineLoopAsync(cts.Token), cts.Token);
 
         // If user explicitly opted into AlwaysWarm, prewarm hidden Quick Controls after a 4s logon settle delay
-        if (prewarmQuickOnBoot)
+        // (skipped while Windows Energy Saver is active to keep background footprint at 0 MB UI RAM)
+        if (prewarmQuickOnBoot && !PowerEfficiencyManager.IsEnergySaverActive())
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
                     await Task.Delay(4000, cts.Token).ConfigureAwait(false);
-                    if (!s_quitting && !cts.Token.IsCancellationRequested && !IsUiProcessRunning())
+                    if (!s_quitting
+                        && !cts.Token.IsCancellationRequested
+                        && !PowerEfficiencyManager.IsEnergySaverActive()
+                        && !IsUiProcessRunning())
                     {
                         string uiExe = Path.Combine(AppContext.BaseDirectory, "LumenSync.exe");
                         if (File.Exists(uiExe))
@@ -121,11 +132,31 @@ internal static partial class SupervisorProcess
         }
 
         s_quitting = true;
+        PowerEfficiencyManager.EnergySaverChanged -= OnEnergySaverChanged;
+        PowerEfficiencyManager.StopEnergySaverMonitoring();
         cts.Cancel();
         CloseEnginePipe();
         try { superviseTask.Wait(400); } catch { }
         s_tray = null;
         return 0;
+    }
+
+    private static void OnEnergySaverChanged(bool energySaverActive)
+    {
+        if (s_quitting) return;
+        PowerEfficiencyManager.SetEfficiencyMode(
+            true,
+            dropPriorityToIdle: energySaverActive,
+            ignoreTimerResolution: true);
+        if (energySaverActive)
+        {
+            _ = Task.Run(() => { if (!s_quitting) PowerEfficiencyManager.TrimWorkingSet(compactLoh: false); });
+        }
+        _ = SendEngineFireAndForgetAsync("HandlePowerStatus", null);
+        if (IsUiProcessRunning())
+        {
+            _ = TrySendUiPipeCommandAsync(new IpcUiActivationCommand { Action = "PowerStatusChanged" });
+        }
     }
 
     private static void WireTrayEvents(NativeWin32TrayHost tray)
@@ -181,7 +212,14 @@ internal static partial class SupervisorProcess
         tray.SleepChanged += sleeping => _ = SendEngineFireAndForgetAsync("HandleSleep", JsonSerializer.Serialize(new IpcBoolValue { Value = sleeping }, LumenSyncCompactJsonContext.Default.IpcBoolValue));
         tray.DisplaySleepChanged += off => _ = SendEngineFireAndForgetAsync("HandleDisplaySleep", JsonSerializer.Serialize(new IpcBoolValue { Value = off }, LumenSyncCompactJsonContext.Default.IpcBoolValue));
         tray.LockChanged += locked => _ = SendEngineFireAndForgetAsync("HandleLock", JsonSerializer.Serialize(new IpcBoolValue { Value = locked }, LumenSyncCompactJsonContext.Default.IpcBoolValue));
-        tray.PowerStatusChanged += () => _ = SendEngineFireAndForgetAsync("HandlePowerStatus", null);
+        tray.PowerStatusChanged += () =>
+        {
+            _ = SendEngineFireAndForgetAsync("HandlePowerStatus", null);
+            if (IsUiProcessRunning())
+            {
+                _ = TrySendUiPipeCommandAsync(new IpcUiActivationCommand { Action = "PowerStatusChanged" });
+            }
+        };
         tray.SystemTimeChanged += () => _ = SendEngineFireAndForgetAsync("HandleTimeChanged", null);
         tray.ForegroundOrAppEvent += (hwnd, isLaunch) => _ = SendEngineFireAndForgetAsync(
             "HandleForegroundEvent",

@@ -65,7 +65,14 @@ internal static class CaptureWorkerProcess
         // Pre-allocate reusable settings objects (zero per-frame allocations)
         var screenSettings = new ScreenModeSettings();
         var musicSettings = new MusicModeSettings();
+        PowerEfficiencyManager.StartEnergySaverMonitoring(initialWaitMs: 50);
         bool ecoActive = false;
+        bool energySaverActive = PowerEfficiencyManager.IsEnergySaverActive();
+        if (energySaverActive)
+        {
+            PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
+            ecoActive = true;
+        }
 
         // Signal parent engine that shared memory is mapped and worker is ready
         readyEvent.Set();
@@ -99,9 +106,9 @@ internal static class CaptureWorkerProcess
             if (req.Command == CaptureCommandKind.ReleaseIdle)
             {
                 capture.ReleaseIdleResources();
-                if (!ecoActive)
+                if (!ecoActive || !energySaverActive)
                 {
-                    PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true);
+                    PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
                     PowerEfficiencyManager.TrimWorkingSet(compactLoh: false);
                     ecoActive = true;
                 }
@@ -109,10 +116,20 @@ internal static class CaptureWorkerProcess
                 continue;
             }
 
-            if (req.EcoHint != ecoActive)
+            bool nowEnergySaver = PowerEfficiencyManager.IsEnergySaverActive();
+            bool wantEco = req.EcoHint || nowEnergySaver;
+            if (wantEco != ecoActive || nowEnergySaver != energySaverActive)
             {
-                PowerEfficiencyManager.SetEfficiencyMode(req.EcoHint, dropPriorityToIdle: false);
-                ecoActive = req.EcoHint;
+                PowerEfficiencyManager.SetEfficiencyMode(
+                    wantEco,
+                    dropPriorityToIdle: nowEnergySaver,
+                    ignoreTimerResolution: nowEnergySaver);
+                if (nowEnergySaver && !energySaverActive)
+                {
+                    PowerEfficiencyManager.TrimWorkingSet(compactLoh: false);
+                }
+                ecoActive = wantEco;
+                energySaverActive = nowEnergySaver;
             }
 
             var result = capture.Sample(
@@ -131,6 +148,7 @@ internal static class CaptureWorkerProcess
         }
 
         capture.ReleaseIdleResources();
+        PowerEfficiencyManager.StopEnergySaverMonitoring();
         return 0;
     }
 

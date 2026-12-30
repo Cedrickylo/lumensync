@@ -430,7 +430,16 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
     public void HandlePowerStatusChanged()
     {
         if (_disposed) return;
+        PowerEfficiencyManager.InvalidatePowerStatusCache();
+        EvaluatePowerAndLoopState();
         WakeRenderLoop();
+        if (PowerEfficiencyManager.IsEnergySaverActive())
+        {
+            _ = Task.Run(() =>
+            {
+                if (!_disposed) PowerEfficiencyManager.TrimWorkingSet(compactLoh: false);
+            });
+        }
     }
 
     /// <summary>
@@ -1668,8 +1677,12 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
         // Arm/disarm single exact-time one-shot OS timer for Weekday Schedules & Quiet Hours
         ArmNextScheduleTimer(connected > 0, pausedByPower);
 
-        bool shouldUseEcoQos = Settings.EnableEcoQosWhenDisconnected && (connected == 0 || pausedByPower || (!needsDynamicLoop && !IsAnyUiVisible));
-        PowerEfficiencyManager.SetEfficiencyMode(shouldUseEcoQos, dropPriorityToIdle: shouldUseEcoQos && !IsAnyUiVisible);
+        bool energySaver = PowerEfficiencyManager.IsEnergySaverActive();
+        bool shouldUseEcoQos = energySaver || (Settings.EnableEcoQosWhenDisconnected && (connected == 0 || pausedByPower || (!needsDynamicLoop && !IsAnyUiVisible)));
+        PowerEfficiencyManager.SetEfficiencyMode(
+            shouldUseEcoQos,
+            dropPriorityToIdle: energySaver || (shouldUseEcoQos && !IsAnyUiVisible),
+            ignoreTimerResolution: energySaver);
 
         TrayVisualState trayState;
         string tooltip;
@@ -2081,11 +2094,13 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                 }
             }
 
+            bool energySaverForTick = PowerEfficiencyManager.IsEnergySaverActive();
+            double sensorTickInterval = FocusTimer.IsRunning ? 1.0 : (energySaverForTick ? 4.0 : 2.0);
             if ((FocusTimer.IsRunning || (anyOn && Settings.AmbientSensor.Enabled))
-                && (DateTime.UtcNow - _lastRoutineTick).TotalSeconds >= 1.0)
+                && (DateTime.UtcNow - _lastRoutineTick).TotalSeconds >= sensorTickInterval)
             {
                 _lastRoutineTick = DateTime.UtcNow;
-                TickPeriodicRoutines(1.0, anyOn);
+                TickPeriodicRoutines(sensorTickInterval, anyOn);
             }
 
             TemporaryColorCue? activeCue = null;
@@ -2116,8 +2131,8 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                     if (ct.IsCancellationRequested) break;
                 }
 
-                // Focus timer / ALS periodic tick only (1 Hz when FocusTimer running, 2 Hz/0.5 Hz when ALS-only)
-                double tickPeriodSec = FocusTimer.IsRunning ? 1.0 : 2.0;
+                // Focus timer / ALS periodic tick only (1 Hz when FocusTimer running; 2s normal / 4s in Energy Saver for ALS-only)
+                double tickPeriodSec = FocusTimer.IsRunning ? 1.0 : (energySaverForTick ? 4.0 : 2.0);
                 double sinceTickSec = (DateTime.UtcNow - _lastRoutineTick).TotalSeconds;
                 int routineSleepMs = Math.Clamp((int)Math.Ceiling((tickPeriodSec - sinceTickSec) * 1000.0), 50, (int)(tickPeriodSec * 1000));
                 await WaitForLoopDelayOrWakeAsync(routineSleepMs, ct).ConfigureAwait(false);
@@ -2135,47 +2150,24 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
             }
 
             bool gameMode = IsGameModeActive;
+            bool energySaver = PowerEfficiencyManager.IsEnergySaverActive();
             bool onBattery = Settings.BatterySaverFpsCap && PowerEfficiencyManager.IsOnBatteryPower();
-            int captureFps = targetFps;
-            if (gameMode)
-            {
-                captureFps = Math.Clamp(Settings.GameMode.GameTargetFps, 15, 60);
-            }
-            if (onBattery)
-            {
-                captureFps = Math.Min(captureFps, 20);
-            }
+            var budgets = PowerBudgetPolicy.ComputeRenderBudgets(
+                requestedTargetFps: targetFps,
+                gameTargetFps: Settings.GameMode.GameTargetFps,
+                gameMode: gameMode,
+                onBatteryCapActive: onBattery,
+                energySaverActive: energySaver,
+                anyScreen: anyScreen,
+                anyAudio: anyAudio,
+                anyOtherContinuousMode: anyOtherContinuousMode,
+                hasActiveTransitions: !_transitions.IsEmpty,
+                hasActiveCue: activeCue is not null,
+                anyScreenSmoothingEnabled: anyScreenSmoothingEnabled,
+                focusTimerRunning: FocusTimer.IsRunning);
 
-            // Adaptive render FPS:
-            // - Keep Game Mode ultra-light (cap interpolation at 40 FPS, or match captureFps when smoothing is off)
-            // - Avoid oversampling Screen mode when smoothing is disabled (zero visual gain, wasted CPU/USB)
-            // - On AC non-game with smoothers/effects, smoothly interpolate up to 50 FPS (30 FPS on battery)
-            int renderFps;
-            if (anyScreen && !anyAudio && !anyOtherContinuousMode && _transitions.IsEmpty && activeCue is null && !anyScreenSmoothingEnabled)
-            {
-                renderFps = captureFps;
-            }
-            else if (gameMode)
-            {
-                renderFps = Math.Clamp(Math.Max(captureFps, 30), 20, 40);
-            }
-            else if (onBattery)
-            {
-                renderFps = Math.Max(captureFps, 28);
-            }
-            else if (anyAudio && !anyScreen && !anyOtherContinuousMode && _transitions.IsEmpty)
-            {
-                // Music-only: 40 FPS gives crisp beat response while cutting FFT/HID overhead vs 55 FPS
-                renderFps = 40;
-            }
-            else
-            {
-                renderFps = Math.Max(captureFps, 50);
-            }
-            if (!_transitions.IsEmpty && !onBattery && !gameMode)
-            {
-                renderFps = Math.Max(renderFps, 55);
-            }
+            int captureFps = budgets.CaptureFps;
+            int renderFps = budgets.RenderFps;
 
             if (anyPcLoad)
             {
@@ -2203,8 +2195,8 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                 }
                 else
                 {
-                    // Static screen idle backoff: 4 Hz on AC, 3 Hz on battery (0ms non-blocking DXGI check)
-                    captureInterval = onBattery ? 0.333 : 0.250;
+                    // Static screen idle backoff: 4 Hz on AC, 3 Hz on battery, 2 Hz in Energy Saver
+                    captureInterval = budgets.StaticCaptureIntervalSec;
                 }
 
                 wantScreenSampleNow = cachedScreenGrid is null || settingsDirty || (nowSec - lastScreenCaptureSec) >= captureInterval - 0.002;
@@ -2217,8 +2209,8 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
 
             if (wantScreenSampleNow || (anyAudio && primaryMusicSettings is not null))
             {
-                double fftInterval = onBattery ? (1.0 / 24.0) : (gameMode ? (1.0 / 30.0) : (1.0 / 35.0));
-                bool ecoHint = !anyAudio && (nowSec - lastScreenChangeSec) >= 3.0;
+                double fftInterval = budgets.FftIntervalSec;
+                bool ecoHint = budgets.ForceCaptureEcoHint || (!anyAudio && (nowSec - lastScreenChangeSec) >= 3.0);
                 var sampleRes = _captureSource.Sample(
                     needScreen: wantScreenSampleNow,
                     screenSettings: primaryScreenSettings,
@@ -2314,12 +2306,12 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                 if (anyScreen)
                 {
                     double staticSec = nowSec - lastScreenChangeSec;
-                    idleSleepMs = staticSec < 3.0 ? 125 : (onBattery ? 333 : 250);
+                    idleSleepMs = staticSec < 3.0 ? (energySaver ? 200 : 125) : budgets.IdleSleepMs;
                 }
                 else
                 {
                     double silSec = lastAudioSilenceSec;
-                    idleSleepMs = silSec < 3.0 ? 150 : (onBattery ? 333 : 250);
+                    idleSleepMs = silSec < 3.0 ? (energySaver ? 200 : 150) : budgets.IdleSleepMs;
                 }
 
                 // Back off render loop cleanly during static screen / silence; wakes in <1ms on audio resume or settings change
@@ -2331,7 +2323,7 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
             // For time-animated music styles (Wave / BuiltInEffect) during silence, slow animation cadence to save CPU/battery
             if (anyAudio && audioSettledSilent && !anyScreen && !anyOtherContinuousMode && _transitions.IsEmpty && activeCue is null)
             {
-                renderFps = Math.Min(renderFps, onBattery ? 12 : 15);
+                renderFps = Math.Min(renderFps, budgets.SilentMusicFps);
             }
 
             bool tickAllSmoothersSettled = true;
@@ -2642,7 +2634,7 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
 
             long previewNow = Stopwatch.GetTimestamp();
             bool shouldEmitPreview = IsAnyUiVisible && (!gameMode || !Settings.GameMode.PauseUiPreviewWhileGaming);
-            if (shouldEmitPreview && (anyTransitionCompleted || (previewNow - lastPreviewPush) > Stopwatch.Frequency / 18))
+            if (shouldEmitPreview && (anyTransitionCompleted || (previewNow - lastPreviewPush) > Stopwatch.Frequency / budgets.PreviewPushHz))
             {
                 lastPreviewPush = previewNow;
                 PreviewUpdated?.Invoke(GetDeviceSnapshots());

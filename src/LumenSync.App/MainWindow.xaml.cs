@@ -38,6 +38,7 @@ public sealed partial class MainWindow : Window
 
     public string CurrentNavTag => _currentNavTag;
     public bool IsMinimizedToTaskbar { get; private set; }
+    internal Border BackdropFallbackElement => BackdropFallbackLayer;
 
     public MainWindow(bool startMinimized = false, string initialNavTag = "home")
     {
@@ -113,7 +114,7 @@ public sealed partial class MainWindow : Window
         {
             IsMinimizedToTaskbar = minimized;
             // Pause Mica backdrop compositing and live IPC preview streaming while minimized to taskbar!
-            AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: minimized);
+            AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: minimized, snapImmediately: true);
             AppController.Current.Engine.SetMainWindowVisibility(!minimized);
         }
     }
@@ -160,7 +161,7 @@ public sealed partial class MainWindow : Window
         ContentFrame.BackStack.Clear();
         ContentFrame.Content = null;
         NavView.MenuItems.Clear();
-        SystemBackdrop = null;
+        AppController.Current.DetachBackdropForWindow(this);
     }
 
     private static double GetDpiScaleForWindow(IntPtr hwnd)
@@ -186,7 +187,7 @@ public sealed partial class MainWindow : Window
         _inPageBackAction = null;
         ContentFrame.BackStack.Clear();
         ContentFrame.Content = null;
-        SystemBackdrop = null;
+        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: true, snapImmediately: true);
     }
 
     public void RestoreAndBringToFront(bool isInitialShow = false)
@@ -195,7 +196,7 @@ public sealed partial class MainWindow : Window
         IsMinimizedToTaskbar = false;
         if (!isInitialShow)
         {
-            AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false);
+            AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false, snapImmediately: true);
         }
         _appWindow.Show();
         Activate();
@@ -657,6 +658,7 @@ public sealed partial class MainWindow : Window
             $"Process Isolation: UI PID {Environment.ProcessId} · Engine PID {(engine.EngineProcessId > 0 ? engine.EngineProcessId : "Reconnecting")}",
             $"Capture Worker: {capInfo}",
             $"Efficiency Mode (EcoQoS): {(engine.IsEcoQosActive ? "Active" : "Standard")}",
+            $"Windows Energy Saver: {(PowerEfficiencyManager.IsEnergySaverActive() ? "Active (Reduced Footprint)" : "Off")}",
             $"Capture Backend: {engine.ActiveCaptureBackend}",
             $"Game Mode: {(engine.IsGameModeActive ? $"Active ({engine.ActiveGameProcess ?? "Manual"})" : "Off")}",
             ""

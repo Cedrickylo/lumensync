@@ -38,6 +38,7 @@ public sealed partial class QuickControlsWindow : Window
     private int _showGeneration;
 
     public bool IsShown { get; private set; }
+    internal Border BackdropFallbackElement => BackdropFallbackLayer;
 
     public QuickControlsWindow()
     {
@@ -96,6 +97,7 @@ public sealed partial class QuickControlsWindow : Window
             _miniBarBrushes = Array.Empty<SolidColorBrush>();
             MiniLedBar.Children.Clear();
             FavoritesGrid.Children.Clear();
+            AppController.Current.DetachBackdropForWindow(this);
         };
     }
 
@@ -153,7 +155,7 @@ public sealed partial class QuickControlsWindow : Window
         }
 
         AppController.Current.ApplyThemeToWindow(this);
-        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false);
+        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: false, snapImmediately: true);
         SetEngineSubscriptions(true);
         RefreshUi();
         PositionRelativeToTray(anchorToTray, preserveCurrentMonitor: false);
@@ -271,7 +273,7 @@ public sealed partial class QuickControlsWindow : Window
         IsShown = false;
         _isAnimatingClose = false;
         SetEngineSubscriptions(false);
-        SystemBackdrop = null;
+        AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: true, snapImmediately: true);
         try { _appWindow.Hide(); } catch { }
         PageTransitionHelper.ResetVisualState(QuickRootGrid);
         AppController.Current.OnQuickControlsParkedHidden();

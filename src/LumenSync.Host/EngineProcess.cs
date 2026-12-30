@@ -54,8 +54,13 @@ internal static class EngineProcess
         int initialSupervisorPid = Program.ParseIntArg(args, "--supervisor-pid", 0);
         using var shutdownCts = new CancellationTokenSource();
 
+        PowerEfficiencyManager.StartEnergySaverMonitoring(initialWaitMs: 100);
+
         var settings = SettingsStore.LoadOrCreate();
         await using var engine = new LumenSyncEngine(settings);
+
+        Action<bool> onEnergySaverChanged = _ => engine.HandlePowerStatusChanged();
+        PowerEfficiencyManager.EnergySaverChanged += onEnergySaverChanged;
 
         engine.StateChanged += () => ScheduleStateBroadcast(engine);
         engine.TrayVisualStateChanged += (_, _) => ScheduleTrayBroadcast(engine);
@@ -91,6 +96,8 @@ internal static class EngineProcess
         catch (OperationCanceledException) { }
 
         _isQuitting = true;
+        PowerEfficiencyManager.EnergySaverChanged -= onEnergySaverChanged;
+        PowerEfficiencyManager.StopEnergySaverMonitoring();
         _supervisorWatchCts?.Cancel();
         _supervisorWatchCts?.Dispose();
         var oldWake = Interlocked.Exchange(ref _wakeUiFallbackCts, null);
@@ -286,9 +293,12 @@ internal static class EngineProcess
                     break;
 
                 case "WakeUi":
-                    // Immediately leave EcoQoS + IDLE priority so incoming UI RegisterClient completes at full speed,
+                    // Immediately leave EcoQoS + IDLE priority unless Energy Saver is active,
                     // with a 3s fallback re-evaluation so a failed/cancelled UI launch never strands Engine out of EcoQoS.
-                    PowerEfficiencyManager.SetEfficiencyMode(false);
+                    if (PowerEfficiencyManager.IsEnergySaverActive())
+                        PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
+                    else
+                        PowerEfficiencyManager.SetEfficiencyMode(false, dropPriorityToIdle: false, ignoreTimerResolution: true);
                     ScheduleWakeUiEcoQosFallback(engine, ct);
                     break;
 
@@ -311,7 +321,10 @@ internal static class EngineProcess
                         }
                         else
                         {
-                            PowerEfficiencyManager.SetEfficiencyMode(false);
+                            if (PowerEfficiencyManager.IsEnergySaverActive())
+                                PowerEfficiencyManager.SetEfficiencyMode(true, dropPriorityToIdle: true, ignoreTimerResolution: true);
+                            else
+                                PowerEfficiencyManager.SetEfficiencyMode(false, dropPriorityToIdle: false, ignoreTimerResolution: true);
                             ScheduleWakeUiEcoQosFallback(engine, ct);
                             payloadJson = JsonSerializer.Serialize(engine.BuildStateSnapshotDto(), LumenSyncCompactJsonContext.Default.IpcEngineStateDto);
                         }

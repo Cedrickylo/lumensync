@@ -61,7 +61,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                                 <TextBlock Text="Window backdrop material" Style="{StaticResource BodyTextBlockStyle}" />
-                                <TextBlock Text="Turn off Mica for solid colors to lower GPU and DWM memory usage. Mica also pauses automatically when minimized or when Windows transparency is off."
+                                <TextBlock Text="Turn off Mica for solid colors to lower GPU and DWM memory usage. Mica also pauses automatically when minimized, when Windows transparency is off, or in Energy Saver mode."
                                            Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
                             </StackPanel>
                             <ToggleSwitch x:Name="MicaBackdropToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0"

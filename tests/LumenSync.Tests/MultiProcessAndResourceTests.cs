@@ -198,4 +198,89 @@ public sealed class MultiProcessAndResourceTests
         Assert.NotNull(decodedTray);
         Assert.False(decodedTray!.QuickControlsEnabled);
     }
+
+    [Fact]
+    public void PowerBudgetPolicy_DetectsWin1124H2EnergySaverAndLegacyFallbacks()
+    {
+        // All signals off -> inactive
+        Assert.False(PowerBudgetPolicy.IsEnergySaverActive(0, 0, false, 0));
+
+        // Windows 11 24H2+ ENERGY_SAVER_STANDARD (1) and ENERGY_SAVER_HIGH_SAVINGS (2)
+        // must be detected even when legacy APIs all report 0 / Off
+        Assert.True(PowerBudgetPolicy.IsEnergySaverActive(1, 0, false, 0));
+        Assert.True(PowerBudgetPolicy.IsEnergySaverActive(2, 0, false, 0));
+
+        // Legacy fallbacks (Windows 10 / Windows 11 <=23H2)
+        Assert.True(PowerBudgetPolicy.IsEnergySaverActive(0, 1, false, 0));
+        Assert.True(PowerBudgetPolicy.IsEnergySaverActive(0, 0, true, 0));
+        Assert.True(PowerBudgetPolicy.IsEnergySaverActive(0, 0, false, 1));
+    }
+
+    [Fact]
+    public void PowerBudgetPolicy_GatesBackdropTransparencyOnEnergySaverAndHighContrast()
+    {
+        Assert.True(PowerBudgetPolicy.ShouldEnableBackdropTransparency(
+            userMicaEnabled: true,
+            uiAdvancedEffectsEnabled: true,
+            registryTransparencyEnabled: true,
+            isEnergySaverActive: false,
+            isHighContrastActive: false,
+            minimizedOrPaused: false));
+
+        // Energy Saver ON disables transparency even when UISettings.AdvancedEffectsEnabled and Registry stay true
+        Assert.False(PowerBudgetPolicy.ShouldEnableBackdropTransparency(
+            userMicaEnabled: true,
+            uiAdvancedEffectsEnabled: true,
+            registryTransparencyEnabled: true,
+            isEnergySaverActive: true,
+            isHighContrastActive: false,
+            minimizedOrPaused: false));
+
+        // High Contrast ON disables transparency immediately
+        Assert.False(PowerBudgetPolicy.ShouldEnableBackdropTransparency(
+            userMicaEnabled: true,
+            uiAdvancedEffectsEnabled: true,
+            registryTransparencyEnabled: true,
+            isEnergySaverActive: false,
+            isHighContrastActive: true,
+            minimizedOrPaused: false));
+
+        // Minimized or user-disabled Mica stays off
+        Assert.False(PowerBudgetPolicy.ShouldEnableBackdropTransparency(true, true, true, false, false, minimizedOrPaused: true));
+        Assert.False(PowerBudgetPolicy.ShouldEnableBackdropTransparency(false, true, true, false, false, minimizedOrPaused: false));
+    }
+
+    [Fact]
+    public void PowerBudgetPolicy_ReducesRenderCapturePreviewAndSensorBudgetsInEnergySaver()
+    {
+        var ac = PowerBudgetPolicy.ComputeRenderBudgets(
+            requestedTargetFps: 30, gameTargetFps: 30, gameMode: false,
+            onBatteryCapActive: false, energySaverActive: false,
+            anyScreen: true, anyAudio: true, anyOtherContinuousMode: false,
+            hasActiveTransitions: false, hasActiveCue: false,
+            anyScreenSmoothingEnabled: true, focusTimerRunning: false);
+
+        var battery = PowerBudgetPolicy.ComputeRenderBudgets(
+            requestedTargetFps: 30, gameTargetFps: 30, gameMode: false,
+            onBatteryCapActive: true, energySaverActive: false,
+            anyScreen: true, anyAudio: true, anyOtherContinuousMode: false,
+            hasActiveTransitions: false, hasActiveCue: false,
+            anyScreenSmoothingEnabled: true, focusTimerRunning: false);
+
+        var energySaver = PowerBudgetPolicy.ComputeRenderBudgets(
+            requestedTargetFps: 30, gameTargetFps: 30, gameMode: false,
+            onBatteryCapActive: false, energySaverActive: true,
+            anyScreen: true, anyAudio: true, anyOtherContinuousMode: false,
+            hasActiveTransitions: false, hasActiveCue: false,
+            anyScreenSmoothingEnabled: true, focusTimerRunning: false);
+
+        Assert.True(energySaver.CaptureFps < battery.CaptureFps && battery.CaptureFps < ac.CaptureFps);
+        Assert.True(energySaver.RenderFps < battery.RenderFps && battery.RenderFps < ac.RenderFps);
+        Assert.True(energySaver.FftIntervalSec > battery.FftIntervalSec && battery.FftIntervalSec > ac.FftIntervalSec);
+        Assert.True(energySaver.IdleSleepMs > battery.IdleSleepMs && battery.IdleSleepMs > ac.IdleSleepMs);
+        Assert.True(energySaver.PreviewPushHz < ac.PreviewPushHz);
+        Assert.True(energySaver.SensorTickPeriodSec > ac.SensorTickPeriodSec);
+        Assert.True(energySaver.ForceCaptureEcoHint);
+        Assert.False(ac.ForceCaptureEcoHint);
+    }
 }

@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Builds a compact, trimmed Release staging bundle for LumenSync (WinUI 3 App + CLI)
-    and compiles the standard Windows 11 dark-mode Inno Setup installer.
+    Builds a compact, trimmed Release staging bundle for LumenSync (WinUI 3 App + Host)
+    and compiles the standard Windows 11 dark-mode Inno Setup installer(s).
 .PARAMETER Version
     Optional semantic version override for the build and installer (e.g. "1.2.0" or "1.2.0-rc.1").
     Leading "v" is stripped. When omitted, reads <Version> directly from Directory.Build.props.
@@ -11,6 +11,13 @@
     Windows App Runtime or an interactive desktop session). Still validates staged payload integrity.
 .PARAMETER CreatePortableZip
     Also creates a compact portable archive at dist\LumenSync-Portable-<Version>-x64.zip.
+.PARAMETER BuildOfflineInstaller
+    Also downloads/verifies official Microsoft redistributables (.NET 11 Desktop Runtime x64 &
+    Windows App Runtime 1.8 x64) and compiles the offline all-in-one installer at
+    dist\LumenSync-Setup-Offline-<Version>-x64.exe.
+.PARAMETER PrereqCacheDir
+    Optional directory to cache downloaded Microsoft redistributable installers across builds.
+    Defaults to dist\prereqs.
 .PARAMETER IsccPath
     Optional explicit path to Inno Setup's ISCC.exe compiler.
 #>
@@ -18,6 +25,8 @@ param(
     [string]$Version = "",
     [switch]$SkipSmokeTest,
     [switch]$CreatePortableZip,
+    [switch]$BuildOfflineInstaller,
+    [string]$PrereqCacheDir = "",
     [string]$IsccPath = ""
 )
 
@@ -56,6 +65,122 @@ $versionProps = @(
     "-p:FileVersion=$fourPartVersion",
     "-p:AssemblyVersion=$fourPartVersion"
 )
+
+function Assert-MicrosoftSignedBinary {
+    param([Parameter(Mandatory)][string]$FilePath)
+
+    $sig = Get-AuthenticodeSignature -FilePath $FilePath
+    if ($sig.Status -ne 'Valid') {
+        throw "Authenticode signature check failed for '$FilePath' (Status=$($sig.Status), Message=$($sig.StatusMessage))."
+    }
+    $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    if ($subject -notmatch 'O=Microsoft Corporation') {
+        throw "Unexpected signer certificate for '$FilePath': '$subject'. Expected Microsoft Corporation."
+    }
+}
+
+function Download-FileWithRetry {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$DestinationPath
+    )
+
+    $partPath = "$DestinationPath.part"
+    if (Test-Path $partPath) { Remove-Item $partPath -Force }
+
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                Invoke-WebRequest -Uri $Url -OutFile $partPath -UseBasicParsing -MaximumRedirection 10
+                Move-Item -Path $partPath -Destination $DestinationPath -Force
+                return
+            }
+            catch {
+                if (Test-Path $partPath) { Remove-Item $partPath -Force -ErrorAction SilentlyContinue }
+                if ($attempt -ge 3) { throw }
+                Write-Host "    Download attempt $attempt failed ($($_.Exception.Message)); retrying..." -ForegroundColor Yellow
+                Start-Sleep -Seconds (2 * $attempt)
+            }
+        }
+    }
+    finally {
+        $ProgressPreference = $prevProgress
+    }
+}
+
+function Ensure-OfflinePrerequisites {
+    param([Parameter(Mandatory)][string]$CacheDir)
+
+    New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+
+    # 1. Resolve latest .NET 11.0 Windows Desktop Runtime (x64) from official Microsoft release metadata
+    $dotNetTarget = Join-Path $CacheDir "windowsdesktop-runtime-11-win-x64.exe"
+    $releasesUrl = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json"
+    Write-Host "    Querying $releasesUrl ..."
+    $meta = Invoke-RestMethod -Uri $releasesUrl -TimeoutSec 20
+    $latestRelease = $meta.releases | Where-Object { $_.'windowsdesktop' -and $_.'windowsdesktop'.files } | Select-Object -First 1
+    if (-not $latestRelease) {
+        throw "Could not find a .NET 11.0 windowsdesktop release entry in '$releasesUrl'."
+    }
+    $desktopFile = $latestRelease.'windowsdesktop'.files | Where-Object { $_.name -eq 'windowsdesktop-runtime-win-x64.exe' } | Select-Object -First 1
+    if (-not $desktopFile -or [string]::IsNullOrWhiteSpace($desktopFile.url)) {
+        throw "Could not resolve windowsdesktop-runtime-win-x64.exe from '$releasesUrl'."
+    }
+    $expectedSha512 = if ($desktopFile.hash) { $desktopFile.hash.Trim().ToLowerInvariant() } else { "" }
+    $dotNetVer = $latestRelease.'windowsdesktop'.version
+
+    $needDotNetDownload = $true
+    if (Test-Path $dotNetTarget) {
+        if (-not [string]::IsNullOrWhiteSpace($expectedSha512)) {
+            $cachedHash = (Get-FileHash -Path $dotNetTarget -Algorithm SHA512).Hash.ToLowerInvariant()
+            if ($cachedHash -eq $expectedSha512) {
+                Assert-MicrosoftSignedBinary -FilePath $dotNetTarget
+                Write-Host ("    Using cached .NET Desktop Runtime {0} ({1:N2} MB, SHA-512 verified)" -f $dotNetVer, ((Get-Item $dotNetTarget).Length / 1MB))
+                $needDotNetDownload = $false
+            }
+        }
+    }
+
+    if ($needDotNetDownload) {
+        Write-Host "    Downloading .NET Desktop Runtime $dotNetVer (x64)..."
+        Download-FileWithRetry -Url $desktopFile.url -DestinationPath $dotNetTarget
+        if (-not [string]::IsNullOrWhiteSpace($expectedSha512)) {
+            $actualHash = (Get-FileHash -Path $dotNetTarget -Algorithm SHA512).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedSha512) {
+                Remove-Item $dotNetTarget -Force -ErrorAction SilentlyContinue
+                throw "SHA-512 verification failed for '$dotNetTarget'."
+            }
+        }
+        Assert-MicrosoftSignedBinary -FilePath $dotNetTarget
+        Write-Host ("    Verified .NET Desktop Runtime {0} ({1:N2} MB)" -f $dotNetVer, ((Get-Item $dotNetTarget).Length / 1MB))
+    }
+
+    # 2. Download & verify Windows App Runtime 1.8 (x64) standalone redistributable
+    $winAppTarget = Join-Path $CacheDir "WindowsAppRuntimeInstall-1.8-x64.exe"
+    $winAppUrl = "https://aka.ms/windowsappsdk/1.8/latest/windowsappruntimeinstall-x64.exe"
+    $needWinAppDownload = $true
+    if (Test-Path $winAppTarget) {
+        try {
+            Assert-MicrosoftSignedBinary -FilePath $winAppTarget
+            if ((Get-Item $winAppTarget).Length -gt 10MB) {
+                Write-Host ("    Using cached Windows App Runtime 1.8 ({0:N2} MB, Authenticode verified)" -f ((Get-Item $winAppTarget).Length / 1MB))
+                $needWinAppDownload = $false
+            }
+        }
+        catch {
+            Write-Host "    Cached Windows App Runtime binary failed validation; re-downloading..." -ForegroundColor Yellow
+        }
+    }
+
+    if ($needWinAppDownload) {
+        Write-Host "    Downloading Windows App Runtime 1.8 (x64)..."
+        Download-FileWithRetry -Url $winAppUrl -DestinationPath $winAppTarget
+        Assert-MicrosoftSignedBinary -FilePath $winAppTarget
+        Write-Host ("    Verified Windows App Runtime 1.8 ({0:N2} MB)" -f ((Get-Item $winAppTarget).Length / 1MB))
+    }
+}
 
 Write-Host "==> Building LumenSync $cleanVersion (Assembly/FileVersion $fourPartVersion)..." -ForegroundColor Cyan
 
@@ -191,10 +316,29 @@ if (-not $iscc) {
 }
 Write-Host "    Using: $iscc"
 
-Write-Host "==> 8. Compiling standard Windows 11 dark-mode installer..." -ForegroundColor Cyan
 $issPath = Join-Path $PSScriptRoot "LumenSync.iss"
-& $iscc "/DAppVersion=$cleanVersion" "/DStagingDir=$stagingRoot" $issPath
-if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed." }
+
+Write-Host "==> 8. Compiling Online Windows 11 dark-mode installer..." -ForegroundColor Cyan
+& $iscc "/DAppVersion=$cleanVersion" "/DStagingDir=$stagingRoot" "/DInstallerVariant=Online" $issPath
+if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed for Online installer." }
+
+$offlineSetupExe = $null
+if ($BuildOfflineInstaller) {
+    $resolvedPrereqsDir = if ([string]::IsNullOrWhiteSpace($PrereqCacheDir)) {
+        Join-Path $distDir "prereqs"
+    } else {
+        $PrereqCacheDir
+    }
+
+    Write-Host "==> 9. Preparing verified offline Microsoft prerequisites (.NET 11 Desktop + Windows App Runtime 1.8)..." -ForegroundColor Cyan
+    Ensure-OfflinePrerequisites -CacheDir $resolvedPrereqsDir
+
+    Write-Host "==> 10. Compiling Offline all-in-one Windows 11 dark-mode installer..." -ForegroundColor Cyan
+    & $iscc "/DAppVersion=$cleanVersion" "/DStagingDir=$stagingRoot" "/DInstallerVariant=Offline" "/DPrereqsDir=$resolvedPrereqsDir" $issPath
+    if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed for Offline installer." }
+
+    $offlineSetupExe = Join-Path $distDir "LumenSync-Setup-Offline-$cleanVersion-x64.exe"
+}
 
 # Clean up temporary staging & trim directories
 Remove-Item $trimTmp, $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -202,4 +346,8 @@ Remove-Item $trimTmp, $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
 $setupExe = Join-Path $distDir "LumenSync-Setup-$cleanVersion-x64.exe"
 $exeInfo = Get-Item $setupExe
 Write-Host ""
-Write-Host ("SUCCESS: {0} ({1:N2} MB)" -f $exeInfo.FullName, ($exeInfo.Length / 1MB)) -ForegroundColor Green
+Write-Host ("SUCCESS (Online):  {0} ({1:N2} MB)" -f $exeInfo.FullName, ($exeInfo.Length / 1MB)) -ForegroundColor Green
+if ($offlineSetupExe -and (Test-Path $offlineSetupExe)) {
+    $offlineInfo = Get-Item $offlineSetupExe
+    Write-Host ("SUCCESS (Offline): {0} ({1:N2} MB)" -f $offlineInfo.FullName, ($offlineInfo.Length / 1MB)) -ForegroundColor Green
+}

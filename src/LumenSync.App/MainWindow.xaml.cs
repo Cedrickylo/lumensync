@@ -11,6 +11,7 @@ using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
@@ -37,6 +38,8 @@ public sealed partial class MainWindow : Window
     private bool _isAnimatingClose;
     private bool _forceImmediateClose;
     private bool _isUpdateDialogOpen;
+    private Flyout? _activeUpdateFlyout;
+    private long _lastUpdateFlyoutClosedMs;
 
     public string CurrentNavTag => _currentNavTag;
     public bool IsMinimizedToTaskbar { get; private set; }
@@ -160,6 +163,11 @@ public sealed partial class MainWindow : Window
         AppController.Current.Engine.StateChanged -= OnEngineStateChanged;
         AppController.Current.SelectedDeviceChanged -= OnSelectedDeviceChanged;
         _inPageBackAction = null;
+        if (_activeUpdateFlyout is not null)
+        {
+            try { _activeUpdateFlyout.Hide(); } catch { }
+            _activeUpdateFlyout = null;
+        }
         ContentFrame.BackStack.Clear();
         ContentFrame.Content = null;
         NavView.MenuItems.Clear();
@@ -183,10 +191,20 @@ public sealed partial class MainWindow : Window
     public void HideToTray()
     {
         _isHiddenInTray = true;
+        if (_activeUpdateFlyout is not null)
+        {
+            try { _activeUpdateFlyout.Hide(); } catch { }
+            _activeUpdateFlyout = null;
+        }
         _appWindow.Hide();
 
         // Unload active XAML page tree & Mica backdrop while hidden in tray to minimize background RAM
         _inPageBackAction = null;
+        if (_activeUpdateFlyout is not null)
+        {
+            try { _activeUpdateFlyout.Hide(); } catch { }
+            _activeUpdateFlyout = null;
+        }
         ContentFrame.BackStack.Clear();
         ContentFrame.Content = null;
         AppController.Current.ApplyBackdropToWindow(this, minimizedOrPaused: true, snapImmediately: true);
@@ -544,13 +562,12 @@ public sealed partial class MainWindow : Window
             var availUpdate = engine.AvailableUpdate;
             if (availUpdate is not null)
             {
-                UpdateInfoBar.Title = $"LumenSync v{availUpdate.Version} is available";
-                UpdateInfoBar.Message = "View release notes and update automatically in-app.";
-                UpdateInfoBar.IsOpen = true;
+                SidebarUpdateItem.Visibility = Visibility.Visible;
+                ToolTipService.SetToolTip(SidebarUpdateItem, $"LumenSync v{availUpdate.Version} is available — click to view release notes & update");
             }
-            else if (UpdateInfoBar.IsOpen)
+            else if (SidebarUpdateItem.Visibility == Visibility.Visible)
             {
-                UpdateInfoBar.IsOpen = false;
+                SidebarUpdateItem.Visibility = Visibility.Collapsed;
             }
 
             var selDev = AppController.Current.GetSelectedDevice();
@@ -602,10 +619,27 @@ public sealed partial class MainWindow : Window
         finally { _suppressHeader = false; }
     }
 
+    private void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (ReferenceEquals(args.InvokedItemContainer, SidebarUpdateItem))
+        {
+            if (_isUpdateDialogOpen)
+            {
+                _activeUpdateFlyout?.Hide();
+                return;
+            }
+            if ((Environment.TickCount64 - _lastUpdateFlyoutClosedMs) < 220)
+            {
+                return;
+            }
+            _ = ShowUpdateDialogAsync();
+        }
+    }
+
     private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (_suppressNav) return;
-        if (args.SelectedItemContainer?.Tag is string tag)
+        if (args.SelectedItemContainer?.Tag is string tag && tag != "update")
         {
             NavigateToTag(tag);
         }
@@ -703,28 +737,115 @@ public sealed partial class MainWindow : Window
         }
         if (RootGrid.XamlRoot is null) return;
 
+        // Ensure the sidebar Update button is visible and laid out so the flyout anchors consistently relative to it
+        if (SidebarUpdateItem.Visibility != Visibility.Visible)
+        {
+            SidebarUpdateItem.Visibility = Visibility.Visible;
+            ToolTipService.SetToolTip(SidebarUpdateItem, $"LumenSync v{update.Version} is available — click to view release notes & update");
+            NavView.UpdateLayout();
+        }
+
         _isUpdateDialogOpen = true;
+        var closedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
         try
         {
-            var dialog = new UpdateDialog(update)
+            var dialogContent = new UpdateDialog(update)
             {
-                XamlRoot = RootGrid.XamlRoot,
                 RequestedTheme = RootGrid.ActualTheme
             };
-            await dialog.ShowAsync();
+
+            bool useMica = AppController.Current.ShouldUseMicaBackdrop(minimizedOrPaused: false);
+            bool highContrast = PowerEfficiencyManager.IsHighContrastActive();
+
+            var presenterStyle = new Style(typeof(FlyoutPresenter));
+            presenterStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(16)));
+            presenterStyle.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 488.0));
+            presenterStyle.Setters.Add(new Setter(FrameworkElement.MaxHeightProperty, 640.0));
+            presenterStyle.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
+            presenterStyle.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+            presenterStyle.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, RootGrid.ActualTheme));
+
+            if (useMica)
+            {
+                presenterStyle.Setters.Add(new Setter(Control.BackgroundProperty, new SolidColorBrush(Colors.Transparent)));
+            }
+            else if (!highContrast
+                && Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object solidObj)
+                && solidObj is Brush solidBrush)
+            {
+                presenterStyle.Setters.Add(new Setter(Control.BackgroundProperty, solidBrush));
+            }
+
+            if (Application.Current.Resources.TryGetValue("SurfaceStrokeColorFlyoutBrush", out object strokeObj)
+                && strokeObj is Brush strokeBrush)
+            {
+                presenterStyle.Setters.Add(new Setter(Control.BorderBrushProperty, strokeBrush));
+            }
+
+            var flyout = new Flyout
+            {
+                Content = dialogContent,
+                FlyoutPresenterStyle = presenterStyle,
+                ShouldConstrainToRootBounds = false,
+                LightDismissOverlayMode = LightDismissOverlayMode.Off,
+                SystemBackdrop = useMica ? new MicaBackdrop { Kind = MicaKind.BaseAlt } : null
+            };
+
+            dialogContent.RequestClose += () => flyout.Hide();
+
+            flyout.Closing += (_, args) =>
+            {
+                if (dialogContent.IsDownloadInProgress)
+                {
+                    args.Cancel = true;
+                }
+            };
+
+            flyout.Closed += (_, _) =>
+            {
+                dialogContent.CleanupOnClosed();
+                if (ReferenceEquals(_activeUpdateFlyout, flyout))
+                {
+                    _activeUpdateFlyout = null;
+                }
+                _isUpdateDialogOpen = false;
+                _lastUpdateFlyoutClosedMs = Environment.TickCount64;
+                if (!_subscriptionsDetached && !_isHiddenInTray)
+                {
+                    RefreshHeaderAndFooter();
+                }
+                closedTcs.TrySetResult();
+            };
+
+            _activeUpdateFlyout = flyout;
+
+            // Anchor directly beside the sidebar Update button when the sidebar pane is visible;
+            // fall back cleanly to the bottom-left anchor only if NavigationView is collapsed in Minimal mode.
+            bool sidebarAnchorReady =
+                (NavView.DisplayMode != NavigationViewDisplayMode.Minimal || NavView.IsPaneOpen)
+                && SidebarUpdateItem.ActualWidth > 0
+                && SidebarUpdateItem.ActualHeight > 0;
+
+            FrameworkElement anchor = sidebarAnchorReady ? SidebarUpdateItem : FooterSummaryText;
+            FlyoutPlacementMode placement = sidebarAnchorReady
+                ? FlyoutPlacementMode.RightEdgeAlignedBottom
+                : FlyoutPlacementMode.TopEdgeAlignedLeft;
+
+            flyout.ShowAt(anchor, new FlyoutShowOptions
+            {
+                Placement = placement,
+                ShowMode = FlyoutShowMode.Standard
+            });
+
+            await closedTcs.Task;
         }
-        catch { }
-        finally
+        catch
         {
+            _activeUpdateFlyout = null;
             _isUpdateDialogOpen = false;
         }
     }
-
-    private void OnUpdateBannerViewClick(object sender, RoutedEventArgs e)
-        => _ = ShowUpdateDialogAsync();
-
-    private void OnUpdateBannerCloseClick(InfoBar sender, object args)
-        => AppController.Current.Engine.DismissAvailableUpdateBanner();
 
     private void OnFooterExportReportClick(object sender, RoutedEventArgs e)
     {

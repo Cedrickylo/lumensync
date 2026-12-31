@@ -524,6 +524,8 @@ public sealed partial class GitHubUpdateService : IDisposable
                 info.ChecksumsAssetUrl = asset.BrowserDownloadUrl;
             }
             else if (name.StartsWith("LumenSync-Setup-", StringComparison.OrdinalIgnoreCase)
+                  && !name.StartsWith("LumenSync-Setup-Offline-", StringComparison.OrdinalIgnoreCase)
+                  && !name.Contains("-Offline-", StringComparison.OrdinalIgnoreCase)
                   && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
                 info.InstallerAssetName = name;

@@ -386,11 +386,17 @@ The repository includes an end-to-end release pipeline at [`installer/build-inst
 5. Compiles the per-user (`PrivilegesRequired=lowest`, zero UAC) `lzma2/ultra64` installer using Inno Setup 6 (`ISCC.exe`).
 
 ```powershell
-# Uses <Version> from Directory.Build.props automatically (or pass -Version "1.2.0" to override)
+# Builds compact online installer (reads <Version> from Directory.Build.props automatically)
 powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
+
+# Also builds the offline all-in-one installer (bundles .NET 11 Desktop Runtime + Windows App Runtime 1.8) and portable ZIP
+powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -BuildOfflineInstaller -CreatePortableZip
 ```
 
-**Output:** `dist\LumenSync-Setup-<Version>-x64.exe`
+**Outputs:**
+- `dist\LumenSync-Setup-<Version>-x64.exe` *(Online compact installer — auto-fetches missing runtimes via WinGet)*
+- `dist\LumenSync-Setup-Offline-<Version>-x64.exe` *(Offline installer — embeds official Microsoft runtimes for zero-internet setup)*
+- `dist\LumenSync-Portable-<Version>-x64.zip` *(when `-CreatePortableZip` is passed)*
 
 #### B. Standalone Trimmed Self-Contained Folder Publish *(no .NET 11 runtime required on target PC)*
 
@@ -417,7 +423,8 @@ GitHub Releases are automated via [`.github/workflows/release.yml`](.github/work
 - **Manual trigger:** Run **Actions → Release → Run workflow** in GitHub to build and publish (or update) a release, optionally as a draft or prerelease.
 
 The workflow stamps the pushed tag version into `Directory.Build.props` in the CI workspace (never committing back to `main`), runs the `LumenSync.Tests` suite on `windows-latest`, builds the trimmed Release bundle and Inno Setup dark-mode installer, packages a compact portable `.zip`, generates `SHA256SUMS.txt` and release notes (using the matching `CHANGELOG.md` entry if present, or automatically categorizing commits via [`scripts/generate-changelog.ps1`](scripts/generate-changelog.ps1)), and publishes all assets to the GitHub Release:
-- `LumenSync-Setup-<version>-x64.exe`
+- `LumenSync-Setup-<version>-x64.exe` *(Online compact installer)*
+- `LumenSync-Setup-Offline-<version>-x64.exe` *(Offline installer with bundled prerequisites)*
 - `LumenSync-Portable-<version>-x64.zip`
 - `SHA256SUMS.txt`
 

@@ -11,12 +11,15 @@ using Microsoft.UI.Xaml.Media;
 
 namespace LumenSync.App.Dialogs;
 
-public sealed partial class UpdateDialog : ContentDialog
+public sealed partial class UpdateDialog : UserControl
 {
     private readonly AvailableUpdateInfo _update;
     private CancellationTokenSource? _downloadCts;
     private bool _isDownloading;
     private bool _allowCloseAfterInstall;
+
+    public bool IsDownloadInProgress => _isDownloading && !_allowCloseAfterInstall;
+    public event Action? RequestClose;
 
     public UpdateDialog(AvailableUpdateInfo update)
     {
@@ -28,11 +31,18 @@ public sealed partial class UpdateDialog : ContentDialog
 
         if (!update.HasDownloadableAsset)
         {
-            IsPrimaryButtonEnabled = false;
+            PrimaryActionBtn.IsEnabled = false;
             DialogInfoBar.Severity = InfoBarSeverity.Informational;
             DialogInfoBar.Message = "No Windows x64 installer asset was attached to this release. Use 'View on GitHub' to download manually.";
             DialogInfoBar.IsOpen = true;
         }
+    }
+
+    public void CleanupOnClosed()
+    {
+        _downloadCts?.Cancel();
+        _downloadCts?.Dispose();
+        _downloadCts = null;
     }
 
     private void PopulateHeader()
@@ -203,10 +213,8 @@ public sealed partial class UpdateDialog : ContentDialog
         return rtb;
     }
 
-    private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    private async void OnPrimaryActionClick(object sender, RoutedEventArgs e)
     {
-        args.Cancel = true;
-
         if (_isDownloading)
         {
             _downloadCts?.Cancel();
@@ -221,9 +229,10 @@ public sealed partial class UpdateDialog : ContentDialog
         ProgressStatusText.Text = "Connecting to GitHub Releases...";
         ProgressPercentText.Text = string.Empty;
 
-        PrimaryButtonText = "Cancel download";
-        IsSecondaryButtonEnabled = false;
-        CloseButtonText = string.Empty;
+        PrimaryActionBtn.Content = "Cancel download";
+        SkipVersionBtn.IsEnabled = false;
+        LaterBtn.Visibility = Visibility.Collapsed;
+        DismissHeaderBtn.IsEnabled = false;
 
         _downloadCts?.Dispose();
         _downloadCts = new CancellationTokenSource();
@@ -238,6 +247,7 @@ public sealed partial class UpdateDialog : ContentDialog
         {
             await AppUpdateInstaller.DownloadAndApplyUpdateAsync(_update, progress, ct);
             _allowCloseAfterInstall = true;
+            RequestClose?.Invoke();
         }
         catch (OperationCanceledException)
         {
@@ -280,7 +290,7 @@ public sealed partial class UpdateDialog : ContentDialog
                 DownloadProgressBar.IsIndeterminate = true;
                 ProgressPercentText.Text = "100%";
                 ProgressStatusText.Text = "Installing update and restarting LumenSync...";
-                IsPrimaryButtonEnabled = false;
+                PrimaryActionBtn.IsEnabled = false;
                 break;
         }
     }
@@ -289,35 +299,27 @@ public sealed partial class UpdateDialog : ContentDialog
     {
         _isDownloading = false;
         ProgressPanel.Visibility = Visibility.Collapsed;
-        PrimaryButtonText = "Retry download";
-        IsPrimaryButtonEnabled = true;
-        IsSecondaryButtonEnabled = true;
-        CloseButtonText = "Later";
+        PrimaryActionBtn.Content = "Retry download";
+        PrimaryActionBtn.IsEnabled = true;
+        SkipVersionBtn.IsEnabled = true;
+        LaterBtn.Visibility = Visibility.Visible;
+        DismissHeaderBtn.IsEnabled = true;
         DialogInfoBar.Severity = severity;
         DialogInfoBar.Message = message;
         DialogInfoBar.IsOpen = true;
     }
 
-    private void OnSecondaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    private void OnSkipVersionClick(object sender, RoutedEventArgs e)
     {
-        if (_isDownloading)
-        {
-            args.Cancel = true;
-            return;
-        }
+        if (_isDownloading) return;
         AppController.Current.Engine.SkipUpdateVersion(_update.Version);
+        RequestClose?.Invoke();
     }
 
-    private void OnDialogClosing(ContentDialog sender, ContentDialogClosingEventArgs args)
+    private void OnLaterClick(object sender, RoutedEventArgs e)
     {
-        if (_isDownloading && !_allowCloseAfterInstall)
-        {
-            args.Cancel = true;
-            return;
-        }
-        _downloadCts?.Cancel();
-        _downloadCts?.Dispose();
-        _downloadCts = null;
+        if (_isDownloading) return;
+        RequestClose?.Invoke();
     }
 
     private void OnViewOnGitHubClick(object sender, RoutedEventArgs e)

@@ -206,7 +206,7 @@ jobs:
 
           "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Build installer & portable archive
+      - name: Build online & offline installers & portable archive
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
@@ -216,6 +216,7 @@ jobs:
             -Version $env:RELEASE_VERSION `
             -SkipSmokeTest `
             -CreatePortableZip `
+            -BuildOfflineInstaller `
             -IsccPath $env:ISCC_PATH
 
       - name: Generate checksums & release notes
@@ -228,17 +229,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           $setupPath = "dist\LumenSync-Setup-$($env:RELEASE_VERSION)-x64.exe"
+          $offlineSetupPath = "dist\LumenSync-Setup-Offline-$($env:RELEASE_VERSION)-x64.exe"
           $zipPath = "dist\LumenSync-Portable-$($env:RELEASE_VERSION)-x64.zip"
           $checksumPath = 'dist\SHA256SUMS.txt'
           $notesPath = 'dist\release-notes.md'
 
-          foreach ($artifact in @($setupPath, $zipPath)) {
+          foreach ($artifact in @($setupPath, $offlineSetupPath, $zipPath)) {
             if (-not (Test-Path $artifact)) {
               throw "Expected release artifact not found: $artifact"
             }
           }
 
-          $checksumLines = foreach ($artifact in @($setupPath, $zipPath)) {
+          $checksumLines = foreach ($artifact in @($setupPath, $offlineSetupPath, $zipPath)) {
             $hash = (Get-FileHash -Path $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
             $name = Split-Path -Leaf $artifact
             "$hash  $name"
@@ -282,6 +284,7 @@ jobs:
           }
 
           $setupSizeMb = '{0:N2}' -f ((Get-Item $setupPath).Length / 1MB)
+          $offlineSetupSizeMb = '{0:N2}' -f ((Get-Item $offlineSetupPath).Length / 1MB)
           $zipSizeMb = '{0:N2}' -f ((Get-Item $zipPath).Length / 1MB)
           $checksumBlock = $checksumLines -join "`n"
 
@@ -294,13 +297,14 @@ jobs:
 
           | File | Description | Size |
           | :--- | :--- | ---: |
-          | ``LumenSync-Setup-$($env:RELEASE_VERSION)-x64.exe`` | Windows 11 / 10 (x64) per-user dark-mode installer (zero UAC) | $setupSizeMb MB |
+          | ``LumenSync-Setup-$($env:RELEASE_VERSION)-x64.exe`` | Windows 11 / 10 (x64) compact online installer (installs missing runtimes via WinGet) | $setupSizeMb MB |
+          | ``LumenSync-Setup-Offline-$($env:RELEASE_VERSION)-x64.exe`` | Windows 11 / 10 (x64) offline installer (includes .NET 11 Desktop Runtime & Windows App Runtime 1.8 built in) | $offlineSetupSizeMb MB |
           | ``LumenSync-Portable-$($env:RELEASE_VERSION)-x64.zip`` | Compact portable x64 archive (extract and run ``LumenSync.exe``) | $zipSizeMb MB |
           | ``SHA256SUMS.txt`` | SHA-256 verification checksums | - |
 
           ### Runtime Requirements
 
-          LumenSync ships as a compact framework-dependent Windows x64 build:
+          The **Offline Installer** includes all required runtimes built in. For the **Online Installer** (auto-fetched via WinGet) or **Portable ZIP**:
           - **Windows 10 (Build 19041 / 2004+)** or **Windows 11 (x64)**
           - [.NET 11.0 Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/11.0)
           - [Windows App Runtime 1.8 (x64)](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads)
@@ -331,6 +335,7 @@ jobs:
           $notesPath = 'dist\release-notes.md'
           $assets = @(
             "dist\LumenSync-Setup-$($env:RELEASE_VERSION)-x64.exe",
+            "dist\LumenSync-Setup-Offline-$($env:RELEASE_VERSION)-x64.exe",
             "dist\LumenSync-Portable-$($env:RELEASE_VERSION)-x64.zip",
             'dist\SHA256SUMS.txt'
           )

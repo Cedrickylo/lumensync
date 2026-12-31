@@ -125,6 +125,11 @@ public sealed class UpdateServiceTests
               "size": 8400000
             },
             {
+              "name": "LumenSync-Setup-Offline-1.2.0-x64.exe",
+              "browser_download_url": "https://github.com/cedrickylo/lumensync/releases/download/v1.2.0/LumenSync-Setup-Offline-1.2.0-x64.exe",
+              "size": 162000000
+            },
+            {
               "name": "LumenSync-Portable-1.2.0-x64.zip",
               "browser_download_url": "https://evil.example.com/LumenSync-Portable-1.2.0-x64.zip",
               "size": 9100000
@@ -302,10 +307,12 @@ public sealed class UpdateServiceTests
     {
         string text = """
         aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  LumenSync-Setup-1.1.0-x64.exe
+        cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  LumenSync-Setup-Offline-1.1.0-x64.exe
         bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *LumenSync-Portable-1.1.0-x64.zip
         """;
 
         Assert.Equal(new string('a', 64), GitHubUpdateService.ParseSha256Sums(text, "LumenSync-Setup-1.1.0-x64.exe"));
+        Assert.Equal(new string('c', 64), GitHubUpdateService.ParseSha256Sums(text, "LumenSync-Setup-Offline-1.1.0-x64.exe"));
         Assert.Equal(new string('b', 64), GitHubUpdateService.ParseSha256Sums(text, "LumenSync-Portable-1.1.0-x64.zip"));
         Assert.Null(GitHubUpdateService.ParseSha256Sums(text, "other.exe"));
 

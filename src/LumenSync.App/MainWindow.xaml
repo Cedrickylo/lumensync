@@ -50,9 +50,23 @@
                         OpenPaneLength="216"
                         Loaded="OnNavViewLoaded"
                         DisplayModeChanged="OnNavDisplayModeChanged"
+                        ItemInvoked="OnNavItemInvoked"
                         SelectionChanged="OnNavSelectionChanged">
 
             <NavigationView.FooterMenuItems>
+                <NavigationViewItem x:Name="SidebarUpdateItem"
+                                    Content="Update"
+                                    Tag="update"
+                                    SelectsOnInvoked="False"
+                                    Visibility="Collapsed"
+                                    ToolTipService.ToolTip="Update available — click to view release notes &amp; update">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE896;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge />
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Device setup" Tag="devices">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE90F;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
@@ -67,7 +81,6 @@
             <!-- Main Content Column -->
             <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="34" />
@@ -150,27 +163,11 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- Non-intrusive Native Update Notification Banner -->
-                <InfoBar x:Name="UpdateInfoBar"
-                         Grid.Row="1"
-                         Margin="20,4,20,4"
-                         Severity="Informational"
-                         IsOpen="False"
-                         IsClosable="True"
-                         Title="Update available"
-                         CloseButtonClick="OnUpdateBannerCloseClick">
-                    <InfoBar.ActionButton>
-                        <Button Content="View release notes &amp; update"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Click="OnUpdateBannerViewClick" />
-                    </InfoBar.ActionButton>
-                </InfoBar>
-
                 <!-- Page Content -->
-                <Frame x:Name="ContentFrame" Grid.Row="2" />
+                <Frame x:Name="ContentFrame" Grid.Row="1" />
 
                 <!-- Persistent Bottom Status Footer + Expandable Connection Details -->
-                <Border Grid.Row="3" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="20,0">
+                <Border Grid.Row="2" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="20,0">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

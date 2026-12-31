@@ -386,10 +386,11 @@ The repository includes an end-to-end release pipeline at [`installer/build-inst
 5. Compiles the per-user (`PrivilegesRequired=lowest`, zero UAC) `lzma2/ultra64` installer using Inno Setup 6 (`ISCC.exe`).
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Version "1.1.0"
+# Uses <Version> from Directory.Build.props automatically (or pass -Version "1.2.0" to override)
+powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
 ```
 
-**Output:** `dist\LumenSync-Setup-1.1.0-x64.exe`
+**Output:** `dist\LumenSync-Setup-<Version>-x64.exe`
 
 #### B. Standalone Trimmed Self-Contained Folder Publish *(no .NET 11 runtime required on target PC)*
 
@@ -415,7 +416,7 @@ GitHub Releases are automated via [`.github/workflows/release.yml`](.github/work
 - **Tag-triggered:** Push any SemVer tag prefixed with `v` (for example `v1.0.0`, `v1.1.0`, or `v1.2.0-rc.1`) — directly to GitHub or mirrored automatically from Bitbucket via `bitbucket-pipelines.yml`.
 - **Manual trigger:** Run **Actions → Release → Run workflow** in GitHub to build and publish (or update) a release, optionally as a draft or prerelease.
 
-The workflow runs the `LumenSync.Tests` suite on `windows-latest`, builds the trimmed Release bundle and Inno Setup dark-mode installer, packages a compact portable `.zip`, generates `SHA256SUMS.txt` and release notes (from the matching `CHANGELOG.md` entry, falling back to GitHub auto-generated notes), and publishes all assets to the GitHub Release:
+The workflow stamps the pushed tag version into `Directory.Build.props` in the CI workspace (never committing back to `main`), runs the `LumenSync.Tests` suite on `windows-latest`, builds the trimmed Release bundle and Inno Setup dark-mode installer, packages a compact portable `.zip`, generates `SHA256SUMS.txt` and release notes (using the matching `CHANGELOG.md` entry if present, or automatically categorizing commits via [`scripts/generate-changelog.ps1`](scripts/generate-changelog.ps1)), and publishes all assets to the GitHub Release:
 - `LumenSync-Setup-<version>-x64.exe`
 - `LumenSync-Portable-<version>-x64.zip`
 - `SHA256SUMS.txt`

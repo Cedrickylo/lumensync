@@ -4,7 +4,8 @@
     Builds a compact, trimmed Release staging bundle for LumenSync (WinUI 3 App + CLI)
     and compiles the standard Windows 11 dark-mode Inno Setup installer.
 .PARAMETER Version
-    Semantic version for the build and installer (e.g. "1.0.0" or "1.2.0-rc.1"). Leading "v" is stripped.
+    Optional semantic version override for the build and installer (e.g. "1.2.0" or "1.2.0-rc.1").
+    Leading "v" is stripped. When omitted, reads <Version> directly from Directory.Build.props.
 .PARAMETER SkipSmokeTest
     Skips launching the staged WinUI 3 executable (intended for headless CI runners without
     Windows App Runtime or an interactive desktop session). Still validates staged payload integrity.
@@ -14,7 +15,7 @@
     Optional explicit path to Inno Setup's ISCC.exe compiler.
 #>
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "",
     [switch]$SkipSmokeTest,
     [switch]$CreatePortableZip,
     [string]$IsccPath = ""
@@ -22,13 +23,27 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$propsPath = Join-Path $repoRoot "Directory.Build.props"
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    if (-not (Test-Path $propsPath)) {
+        throw "Version was not specified and Directory.Build.props was not found at '$propsPath'."
+    }
+    [xml]$propsXml = Get-Content -Path $propsPath -Raw
+    $Version = ($propsXml.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        throw "Could not resolve <Version> from '$propsPath'. Set <Version> in Directory.Build.props or pass -Version."
+    }
+    $Version = $Version.Trim()
+}
+
 $cleanVersion = $Version.Trim().TrimStart('v', 'V')
 if ($cleanVersion -notmatch '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
     throw "Invalid semantic version '$Version'. Expected format like '1.0.0' or '1.2.0-rc.1'."
 }
 $fourPartVersion = "$($Matches[1]).0"
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
 $distDir = Join-Path $repoRoot "dist"
 $stagingRoot = Join-Path $distDir "staging"
 $trimTmp = Join-Path $distDir "trim-tmp"

@@ -5,7 +5,26 @@
 
 #define AppName "LumenSync"
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  ; Read <Version> from the single source of truth (Directory.Build.props) if /DAppVersion was not passed
+  #define PropsFilePath AddBackslash(SourcePath) + "..\Directory.Build.props"
+  #if !FileExists(PropsFilePath)
+    #error "AppVersion was not passed via /DAppVersion and ..\Directory.Build.props was not found."
+  #endif
+  #define PropsHandle FileOpen(PropsFilePath)
+  #define AppVersion ""
+  #sub ReadPropsVersionLine
+    #define private Line = Trim(FileRead(PropsHandle))
+    #define private StartPos = Pos("<Version>", Line)
+    #define private EndPos = Pos("</Version>", Line)
+    #if StartPos > 0 && EndPos > StartPos
+      #define public AppVersion = Trim(Copy(Line, StartPos + 9, EndPos - StartPos - 9))
+    #endif
+  #endsub
+  #for {0; !FileEof(PropsHandle) && AppVersion == ""; 0} ReadPropsVersionLine
+  #expr FileClose(PropsHandle)
+  #if AppVersion == ""
+    #error "Could not read <Version> from ..\Directory.Build.props. Pass /DAppVersion=<version> or build via installer\build-installer.ps1."
+  #endif
 #endif
 #define AppPublisher "LumenSync"
 #define AppExeName "LumenSync.exe"

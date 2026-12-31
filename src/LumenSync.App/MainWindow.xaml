@@ -68,6 +68,7 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="34" />
                 </Grid.RowDefinitions>
@@ -149,11 +150,27 @@
                     </StackPanel>
                 </Grid>
 
+                <!-- Non-intrusive Native Update Notification Banner -->
+                <InfoBar x:Name="UpdateInfoBar"
+                         Grid.Row="1"
+                         Margin="20,4,20,4"
+                         Severity="Informational"
+                         IsOpen="False"
+                         IsClosable="True"
+                         Title="Update available"
+                         CloseButtonClick="OnUpdateBannerCloseClick">
+                    <InfoBar.ActionButton>
+                        <Button Content="View release notes &amp; update"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Click="OnUpdateBannerViewClick" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
+
                 <!-- Page Content -->
-                <Frame x:Name="ContentFrame" Grid.Row="1" />
+                <Frame x:Name="ContentFrame" Grid.Row="2" />
 
                 <!-- Persistent Bottom Status Footer + Expandable Connection Details -->
-                <Border Grid.Row="2" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="20,0">
+                <Border Grid.Row="3" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="20,0">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

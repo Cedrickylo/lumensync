@@ -14,6 +14,7 @@ public sealed class TrayMenuContext
     public LightingMode ActiveMode { get; init; }
     public IReadOnlyList<ScenePreset> Scenes { get; init; } = Array.Empty<ScenePreset>();
     public bool QuickControlsEnabled { get; init; } = true;
+    public string? AvailableUpdateVersion { get; init; }
 }
 
 /// <summary>
@@ -28,6 +29,8 @@ public sealed class NativeWin32TrayHost : IDisposable
     private const int WM_APP_SYNC_HOTKEYS = 0x8004;
     private const int WM_APP_REFRESH_THEME = 0x8005;
     public const int WM_APP_QUICK_DEACTIVATED = 0x8006;
+    private const int WM_APP_SHOW_UPDATE_BALLOON = 0x8007;
+    private const int NIN_BALLOONUSERCLICK = 0x0405;
     public const string TrayWindowTitle = "LumenSync Tray Host";
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int WM_TIMECHANGE = 0x001E;
@@ -70,6 +73,7 @@ public sealed class NativeWin32TrayHost : IDisposable
     private const uint CMD_SCAN_DEVICES = 1004;
     private const uint CMD_QUIT = 1005;
     private const uint CMD_TOGGLE_GAMEMODE = 1006;
+    private const uint CMD_UPDATE_AVAILABLE = 1007;
     private const uint CMD_MODE_BASE = 2000;
     private const uint CMD_SCENE_BASE = 3000;
 
@@ -85,7 +89,9 @@ public sealed class NativeWin32TrayHost : IDisposable
     private readonly WinEventDelegate _winEventDelegate;
     private readonly Dictionary<int, string> _hotkeyToSceneId = new();
     private readonly global::System.Threading.Lock _hotkeySyncLock = new();
+    private readonly global::System.Threading.Lock _balloonLock = new();
     private List<ScenePreset>? _pendingHotkeyScenes;
+    private (string Title, string Body)? _pendingBalloon;
     private AppThemePreference _pendingThemePref = AppThemePreference.System;
     private uint _ownerThreadId;
     private IntPtr _hwnd;
@@ -110,6 +116,8 @@ public sealed class NativeWin32TrayHost : IDisposable
 
     public Func<TrayMenuContext>? MenuContextProvider { get; set; }
     public event Action? OpenRequested;
+    public event Action? UpdateNotificationClicked;
+    public event Action? UpdateMenuRequested;
     public event Action? QuickControlsRequested;
     public event Action? QuickControlsToggleRequested;
     public event Action? ToggleAllPowerRequested;
@@ -161,6 +169,38 @@ public sealed class NativeWin32TrayHost : IDisposable
         _currentState = state;
         _currentTooltip = tooltip.Length > 127 ? tooltip[..127] : tooltip;
         UpdateTrayIcon();
+    }
+
+    /// <summary>
+    /// Displays a native Windows 10/11 Action Center notification via the tray icon (<c>NIF_INFO</c>).
+    /// Clicking the notification fires <see cref="UpdateNotificationClicked"/>. Thread-safe.
+    /// </summary>
+    public void ShowUpdateNotification(string title, string body)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero) return;
+        string safeTitle = title.Length > 63 ? title[..63] : title;
+        string safeBody = body.Length > 255 ? body[..255] : body;
+
+        if (GetCurrentThreadId() != _ownerThreadId)
+        {
+            lock (_balloonLock) _pendingBalloon = (safeTitle, safeBody);
+            PostMessageW(_hwnd, WM_APP_SHOW_UPDATE_BALLOON, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+        ShowBalloonOnMessageThread(safeTitle, safeBody);
+    }
+
+    private void ShowBalloonOnMessageThread(string title, string body)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero) return;
+        if (!_iconAdded) AddTrayIcon();
+        var nid = BuildNotifyIconData();
+        nid.uFlags |= NIF_INFO;
+        nid.szInfoTitle = title;
+        nid.szInfo = body;
+        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        nid.hBalloonIcon = GetCurrentStateIcon();
+        Shell_NotifyIconW(NIM_MODIFY, ref nid);
     }
 
     public void RefreshNativeMenuTheme(AppThemePreference preference)
@@ -327,6 +367,10 @@ public sealed class NativeWin32TrayHost : IDisposable
             AppendMenuW(hMenu, MF_SEPARATOR, UIntPtr.Zero, null);
             AppendMenuW(hMenu, MF_STRING, (UIntPtr)CMD_OPEN, "Open LumenSync");
             SetMenuDefaultItem(hMenu, CMD_OPEN, false);
+            if (!string.IsNullOrWhiteSpace(ctx.AvailableUpdateVersion))
+            {
+                AppendMenuW(hMenu, MF_STRING, (UIntPtr)CMD_UPDATE_AVAILABLE, $"Update Available (v{ctx.AvailableUpdateVersion})...");
+            }
             if (ctx.QuickControlsEnabled)
             {
                 AppendMenuW(hMenu, MF_STRING, (UIntPtr)CMD_QUICK_CONTROLS, "Quick Controls");
@@ -376,6 +420,7 @@ public sealed class NativeWin32TrayHost : IDisposable
             PostMessageW(_hwnd, 0, IntPtr.Zero, IntPtr.Zero);
 
             if (chosen == CMD_OPEN) OpenRequested?.Invoke();
+            else if (chosen == CMD_UPDATE_AVAILABLE) UpdateMenuRequested?.Invoke();
             else if (chosen == CMD_QUICK_CONTROLS) QuickControlsRequested?.Invoke();
             else if (chosen == CMD_TOGGLE_POWER) ToggleAllPowerRequested?.Invoke();
             else if (chosen == CMD_TOGGLE_GAMEMODE) ToggleGameModeRequested?.Invoke();
@@ -470,6 +515,10 @@ public sealed class NativeWin32TrayHost : IDisposable
             {
                 ShowNativeContextMenu();
             }
+            else if (mouseMsg == NIN_BALLOONUSERCLICK)
+            {
+                UpdateNotificationClicked?.Invoke();
+            }
             return IntPtr.Zero;
         }
 
@@ -529,6 +578,14 @@ public sealed class NativeWin32TrayHost : IDisposable
         if (msg == WM_APP_REFRESH_THEME)
         {
             ApplyNativeMenuThemeOnMessageThread(_pendingThemePref);
+            return IntPtr.Zero;
+        }
+
+        if (msg == WM_APP_SHOW_UPDATE_BALLOON)
+        {
+            (string Title, string Body)? pending;
+            lock (_balloonLock) { pending = _pendingBalloon; _pendingBalloon = null; }
+            if (pending.HasValue) ShowBalloonOnMessageThread(pending.Value.Title, pending.Value.Body);
             return IntPtr.Zero;
         }
 
@@ -751,6 +808,9 @@ public sealed class NativeWin32TrayHost : IDisposable
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
+    private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_USER = 0x00000004;
+    private const uint NIIF_LARGE_ICON = 0x00000020;
 
     private const uint MF_STRING = 0x00000000;
     private const uint MF_SEPARATOR = 0x00000800;

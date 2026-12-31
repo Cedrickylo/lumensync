@@ -174,12 +174,15 @@ internal static partial class SupervisorProcess
                     GameModeActive = s_cachedTray.GameModeActive,
                     ActiveMode = s_cachedTray.ActiveMode,
                     Scenes = s_cachedTray.Scenes,
-                    QuickControlsEnabled = s_cachedTray.QuickControlsEnabled
+                    QuickControlsEnabled = s_cachedTray.QuickControlsEnabled,
+                    AvailableUpdateVersion = s_cachedTray.AvailableUpdateVersion
                 };
             }
         };
 
         tray.OpenRequested += () => _ = ActivateOrLaunchUiAsync("ShowMain");
+        tray.UpdateNotificationClicked += () => _ = ActivateOrLaunchUiAsync("ShowUpdate");
+        tray.UpdateMenuRequested += () => _ = ActivateOrLaunchUiAsync("ShowUpdate");
         tray.QuickControlsRequested += () =>
         {
             bool quickEnabled;
@@ -416,6 +419,17 @@ internal static partial class SupervisorProcess
                 break;
             }
 
+            if (msg.Method == "ShowUpdateNotification" && !string.IsNullOrWhiteSpace(msg.PayloadJson))
+            {
+                var info = JsonSerializer.Deserialize(msg.PayloadJson, LumenSyncCompactJsonContext.Default.AvailableUpdateInfo);
+                if (info is not null && !string.IsNullOrWhiteSpace(info.Version))
+                {
+                    s_tray?.ShowUpdateNotification(
+                        $"LumenSync v{info.Version} is available",
+                        "Click to view release notes and update automatically.");
+                }
+            }
+
             if ((msg.Method == "TrayUpdate" || msg.Method == "RegisterClient") && !string.IsNullOrWhiteSpace(msg.PayloadJson))
             {
                 var dto = JsonSerializer.Deserialize(msg.PayloadJson, LumenSyncCompactJsonContext.Default.IpcTrayUpdateDto);
@@ -534,7 +548,12 @@ internal static partial class SupervisorProcess
             string uiExe = Path.Combine(AppContext.BaseDirectory, "LumenSync.exe");
             if (!File.Exists(uiExe)) return;
 
-            string uiArgs = action is "ShowQuick" or "ToggleQuick" ? "--quick" : string.Empty;
+            string uiArgs = action switch
+            {
+                "ShowQuick" or "ToggleQuick" => "--quick",
+                "ShowUpdate" => "--show-update",
+                _ => string.Empty
+            };
             Process.Start(new ProcessStartInfo
             {
                 FileName = uiExe,

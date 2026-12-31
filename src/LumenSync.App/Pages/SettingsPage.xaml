@@ -258,6 +258,75 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Software Updates -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Software Updates" Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center" />
+                            <Border Grid.Column="1" CornerRadius="6" Padding="7,2" VerticalAlignment="Center"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <TextBlock x:Name="UpdateCurrentVersionText" Text="v1.1.0" FontSize="11.5"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           Typography.NumeralAlignment="Tabular" />
+                            </Border>
+                        </Grid>
+
+                        <Grid x:Name="UpdateConfigGrid" ColumnSpacing="14" RowSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition x:Name="UpdateCustomCol" Width="200" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <ComboBox x:Name="UpdateFrequencyCombo" Grid.Row="0" Grid.Column="0"
+                                      Header="Automatic update checks (GitHub Releases)"
+                                      HorizontalAlignment="Stretch"
+                                      SelectionChanged="OnUpdateFrequencyChanged">
+                                <ComboBoxItem Content="Off (Manual only)" Tag="Off" />
+                                <ComboBoxItem Content="Every day" Tag="Daily" />
+                                <ComboBoxItem Content="Every 3 days" Tag="Every3Days" />
+                                <ComboBoxItem Content="Every 7 days (Recommended)" Tag="Weekly" />
+                                <ComboBoxItem Content="Every 14 days" Tag="Every14Days" />
+                                <ComboBoxItem Content="Every 30 days" Tag="Monthly" />
+                                <ComboBoxItem Content="Custom interval (days)" Tag="Custom" />
+                            </ComboBox>
+
+                            <NumberBox x:Name="UpdateCustomDaysBox" Grid.Row="0" Grid.Column="1"
+                                       Header="Check every (days)"
+                                       Minimum="1" Maximum="365" Value="7"
+                                       SpinButtonPlacementMode="Inline"
+                                       Visibility="Collapsed"
+                                       ValueChanged="OnUpdateCustomDaysChanged" />
+                        </Grid>
+
+                        <TextBlock x:Name="UpdateStatusCaption"
+                                   Text="Checks stable GitHub Releases only — skipped automatically when offline."
+                                   Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="CheckUpdatesBtn" Click="OnCheckUpdatesClick">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ProgressRing x:Name="CheckUpdatesSpinner" Width="14" Height="14" IsActive="False" Visibility="Collapsed" />
+                                    <TextBlock x:Name="CheckUpdatesBtnText" Text="Check for updates" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="ViewAvailableUpdateBtn"
+                                    Content="View release notes &amp; update"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Visibility="Collapsed"
+                                    Click="OnViewAvailableUpdateClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- History & Diagnostics -->
                 <Border Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel Spacing="12">

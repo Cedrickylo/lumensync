@@ -25,6 +25,7 @@ internal static class Program
             {
                 "capture" => CaptureWorkerProcess.Run(args),
                 "engine" => EngineProcess.RunAsync(args).GetAwaiter().GetResult(),
+                "apply-portable-update" => PortableUpdateApplier.Run(args),
                 _ => SupervisorProcess.Run(args)
             };
         }
@@ -41,9 +42,22 @@ internal static class Program
         {
             if (a.Equals("--capture", StringComparison.OrdinalIgnoreCase)) return "capture";
             if (a.Equals("--engine", StringComparison.OrdinalIgnoreCase)) return "engine";
+            if (a.Equals("--apply-portable-update", StringComparison.OrdinalIgnoreCase)) return "apply-portable-update";
             if (a.Equals("--supervisor", StringComparison.OrdinalIgnoreCase)) return "supervisor";
         }
         return "supervisor";
+    }
+
+    internal static string? ParseStringArg(string[] args, string flag)
+    {
+        for (int i = 0; i + 1 < args.Length; i++)
+        {
+            if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+            {
+                return args[i + 1];
+            }
+        }
+        return null;
     }
 
     internal static int ParseIntArg(string[] args, string flag, int defaultValue = 0)

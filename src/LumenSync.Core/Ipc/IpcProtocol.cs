@@ -74,6 +74,9 @@ public sealed class IpcEngineStateDto
     public string TrayTooltip { get; set; } = "LumenSync · Offline";
     public bool AppEventMonitoringEnabled { get; set; }
     public string LastMainNavTag { get; set; } = "home";
+    public AvailableUpdateInfo? AvailableUpdate { get; set; }
+    public UpdateCheckStatus LastUpdateCheckStatus { get; set; } = UpdateCheckStatus.None;
+    public string LastUpdateStatusMessage { get; set; } = string.Empty;
 }
 
 public sealed class IpcDevicePreviewItem
@@ -102,6 +105,7 @@ public sealed class IpcTrayUpdateDto
     public LightingMode ActiveMode { get; set; }
     public string StatusHeader { get; set; } = string.Empty;
     public bool QuickControlsEnabled { get; set; } = true;
+    public string? AvailableUpdateVersion { get; set; }
 }
 
 public sealed class IpcPushSettingsRequest
@@ -231,7 +235,7 @@ public sealed class IpcDiscoveredDeviceList
 
 public sealed class IpcUiActivationCommand
 {
-    public string Action { get; set; } = "ShowMain"; // "ShowMain", "ShowQuick", "ToggleQuick", "Quit", "ApplyTheme"
+    public string Action { get; set; } = "ShowMain"; // "ShowMain", "ShowQuick", "ToggleQuick", "ShowUpdate", "Quit", "ApplyTheme"
     public bool AnchorToTray { get; set; } = true;
 }
 

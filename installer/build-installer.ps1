@@ -14,7 +14,7 @@
     Optional explicit path to Inno Setup's ISCC.exe compiler.
 #>
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.1.0",
     [switch]$SkipSmokeTest,
     [switch]$CreatePortableZip,
     [string]$IsccPath = ""

@@ -67,6 +67,13 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
     private readonly OptInIntegrationsHost _integrations;
     private readonly AmbientAndAppWatcher _sensorWatcher = new();
     private readonly SystemTelemetryWatcher _telemetryWatcher = new();
+    private readonly GitHubUpdateService _updateService = new(isOnlineCheck: NetworkConnectivityHelper.IsInternetAvailable);
+    private readonly SemaphoreSlim _updateCheckLock = new(1, 1);
+    private CancellationTokenSource? _updateBackgroundCts;
+    private AvailableUpdateInfo? _availableUpdate;
+    private UpdateCheckStatus _lastUpdateCheckStatus = UpdateCheckStatus.None;
+    private string _lastUpdateStatusMessage = string.Empty;
+    private string? _bannerDismissedVersion;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private TrayVisualState _lastTrayState = TrayVisualState.Disconnected;
     private string _lastTrayTooltip = "LumenSync · Offline · Sleeping";
@@ -123,11 +130,18 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
     public int EngineRestartCount => 0;
     public int CaptureRestartCount => _captureSource.WorkerRestartCount;
     public string LastMainNavTag { get; set; } = "home";
+    public AvailableUpdateInfo? AvailableUpdate
+    {
+        get { lock (_stateLock) return _availableUpdate?.Clone(); }
+    }
+    public UpdateCheckStatus LastUpdateCheckStatus => _lastUpdateCheckStatus;
+    public string LastUpdateStatusMessage => _lastUpdateStatusMessage;
 
     public event Action? StateChanged;
     public event Action<IReadOnlyList<LightDeviceSnapshot>>? PreviewUpdated;
     public event Action<TrayVisualState, string>? TrayVisualStateChanged;
     public event Action<bool>? AppEventMonitoringChanged;
+    public event Action<AvailableUpdateInfo>? UpdateNotificationRequested;
     public event Action? QuitRequested;
 
     public LumenSyncEngine(AppSettings settings, ICaptureMediaSource? captureSource = null)
@@ -176,6 +190,9 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
     {
         RecordHistory("Lifecycle", "LumenSync engine started");
         _integrations.SyncListenersFromSettings();
+        InitializeUpdateState();
+        _ = Task.Run(() => GitHubUpdateService.CleanupOldUpdateFiles());
+        StartBackgroundUpdateScheduler();
         await RefreshUsbDevicesAsync().ConfigureAwait(false);
         await TryReconnectSavedBleDevicesAsync().ConfigureAwait(false);
         EvaluatePowerAndLoopState();
@@ -205,7 +222,32 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
     {
         lock (_stateLock)
         {
+            var prevUpdates = Settings.Updates?.Clone() ?? new UpdateSettings();
             SettingsStore.CopySettingsInPlace(Settings, updated);
+
+            // Preserve engine-maintained update tracking state when UI pushes preference changes
+            Settings.Updates ??= new UpdateSettings();
+            if (prevUpdates.LastCheckedUtc is not null
+                && (Settings.Updates.LastCheckedUtc is null || prevUpdates.LastCheckedUtc > Settings.Updates.LastCheckedUtc))
+            {
+                Settings.Updates.LastCheckedUtc = prevUpdates.LastCheckedUtc;
+            }
+            if (!string.IsNullOrWhiteSpace(prevUpdates.CachedETag) && string.IsNullOrWhiteSpace(Settings.Updates.CachedETag))
+            {
+                Settings.Updates.CachedETag = prevUpdates.CachedETag;
+            }
+            if (!string.IsNullOrWhiteSpace(prevUpdates.LastNotifiedVersion) && string.IsNullOrWhiteSpace(Settings.Updates.LastNotifiedVersion))
+            {
+                Settings.Updates.LastNotifiedVersion = prevUpdates.LastNotifiedVersion;
+            }
+            if (prevUpdates.CachedUpdate is not null && Settings.Updates.CachedUpdate is null)
+            {
+                Settings.Updates.CachedUpdate = prevUpdates.CachedUpdate;
+            }
+            if (Settings.Updates.Frequency == UpdateCheckFrequency.Off)
+            {
+                // Keep cached update info only if explicitly discovered; do not schedule background checks
+            }
         }
 
         if (syncIntegrations)
@@ -260,7 +302,10 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                 TrayState = _lastTrayState,
                 TrayTooltip = _lastTrayTooltip,
                 AppEventMonitoringEnabled = _appEventMonitoringActive,
-                LastMainNavTag = LastMainNavTag
+                LastMainNavTag = LastMainNavTag,
+                AvailableUpdate = _availableUpdate?.Clone(),
+                LastUpdateCheckStatus = _lastUpdateCheckStatus,
+                LastUpdateStatusMessage = _lastUpdateStatusMessage
             };
         }
     }
@@ -288,7 +333,8 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
                 GameModeActive = IsGameModeActive,
                 ActiveMode = snaps.FirstOrDefault(s => s.Status == ConnectionStatus.Connected)?.Mode ?? LightingMode.Off,
                 StatusHeader = header,
-                QuickControlsEnabled = Settings.EnableQuickControls
+                QuickControlsEnabled = Settings.EnableQuickControls,
+                AvailableUpdateVersion = _availableUpdate?.Version
             };
         }
     }
@@ -2921,11 +2967,248 @@ public sealed class LumenSyncEngine : ILumenSyncEngine
         source.CopyTo(dst);
     }
 
+    private void InitializeUpdateState()
+    {
+        bool changed = false;
+        lock (_stateLock)
+        {
+            Settings.Updates ??= new UpdateSettings();
+            var cached = Settings.Updates.CachedUpdate;
+            if (cached is not null)
+            {
+                if (SemVersion.TryParse(cached.Version, out var cachedVer)
+                    && !cachedVer.IsPrerelease
+                    && cachedVer > AppVersionInfo.CurrentSemVersion)
+                {
+                    if (!string.Equals(Settings.Updates.SkippedVersion, cached.Version, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _availableUpdate = cached.Clone();
+                        _lastUpdateCheckStatus = UpdateCheckStatus.UpdateAvailable;
+                        _lastUpdateStatusMessage = $"LumenSync v{cached.Version} is available.";
+                    }
+                }
+                else
+                {
+                    // Current version has caught up or surpassed cached release — clear stale cache
+                    Settings.Updates.CachedUpdate = null;
+                    Settings.Updates.SkippedVersion = null;
+                    Settings.Updates.LastNotifiedVersion = null;
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            SaveSettings();
+        }
+    }
+
+    private void StartBackgroundUpdateScheduler()
+    {
+        _updateBackgroundCts?.Cancel();
+        _updateBackgroundCts?.Dispose();
+        _updateBackgroundCts = new CancellationTokenSource();
+        CancellationToken ct = _updateBackgroundCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Gentle 15-second settle delay so startup, USB/BLE init, and UI remain 100% unblocked
+                await Task.Delay(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || _disposed) return;
+
+                await TryRunBackgroundUpdateCheckAsync(ct).ConfigureAwait(false);
+
+                // Coarse 6-hour check loop (~0% CPU) so long-running tray sessions pick up due checks automatically
+                using var timer = new PeriodicTimer(TimeSpan.FromHours(6));
+                while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+                {
+                    if (_disposed) break;
+                    await TryRunBackgroundUpdateCheckAsync(ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, ct);
+    }
+
+    private async Task TryRunBackgroundUpdateCheckAsync(CancellationToken ct)
+    {
+        bool isDue;
+        lock (_stateLock)
+        {
+            isDue = Settings.Updates.IsBackgroundCheckDue(DateTimeOffset.UtcNow);
+        }
+
+        if (!isDue) return;
+
+        // Strictly skip silently when offline or on metered cellular links (no errors, no LastCheckedUtc advance)
+        if (!NetworkConnectivityHelper.IsSuitableForAutomaticUpdateCheck())
+        {
+            return;
+        }
+
+        try
+        {
+            await CheckForUpdatesAsync(isManual: false, ct).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    public async Task<UpdateCheckOutcome> CheckForUpdatesAsync(bool isManual = true, CancellationToken ct = default)
+    {
+        if (_disposed)
+        {
+            return new UpdateCheckOutcome { Status = UpdateCheckStatus.Disabled };
+        }
+
+        await _updateCheckLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            UpdateSettings snapshot;
+            lock (_stateLock)
+            {
+                Settings.Updates ??= new UpdateSettings();
+                snapshot = Settings.Updates.Clone();
+            }
+
+            if (!isManual && !NetworkConnectivityHelper.IsSuitableForAutomaticUpdateCheck())
+            {
+                return new UpdateCheckOutcome
+                {
+                    Status = UpdateCheckStatus.OfflineSkipped,
+                    Message = "Skipped background update check while offline or on a metered connection."
+                };
+            }
+
+            UpdateCheckOutcome outcome = await _updateService.CheckForUpdateAsync(snapshot, isManual, ct).ConfigureAwait(false);
+
+            AvailableUpdateInfo? toastToShow = null;
+            bool shouldSave = false;
+
+            lock (_stateLock)
+            {
+                Settings.Updates ??= new UpdateSettings();
+                if (isManual || outcome.Status is UpdateCheckStatus.UpToDate or UpdateCheckStatus.UpdateAvailable)
+                {
+                    _lastUpdateCheckStatus = outcome.Status;
+                    _lastUpdateStatusMessage = outcome.Message;
+                }
+
+                if (outcome.CheckedAtUtc.HasValue)
+                {
+                    Settings.Updates.LastCheckedUtc = outcome.CheckedAtUtc.Value;
+                    shouldSave = true;
+                }
+                if (!string.IsNullOrWhiteSpace(outcome.ETag) && Settings.Updates.CachedETag != outcome.ETag)
+                {
+                    Settings.Updates.CachedETag = outcome.ETag;
+                    shouldSave = true;
+                }
+
+                if (outcome.Status == UpdateCheckStatus.UpdateAvailable && outcome.Update is not null)
+                {
+                    Settings.Updates.CachedUpdate = outcome.Update.Clone();
+                    shouldSave = true;
+
+                    bool isSkipped = !isManual && string.Equals(Settings.Updates.SkippedVersion, outcome.Update.Version, StringComparison.OrdinalIgnoreCase);
+                    bool isDismissed = !isManual && string.Equals(_bannerDismissedVersion, outcome.Update.Version, StringComparison.OrdinalIgnoreCase);
+
+                    if (isManual)
+                    {
+                        // Explicit manual check always un-skips/un-dismisses so user can act on the release
+                        if (string.Equals(Settings.Updates.SkippedVersion, outcome.Update.Version, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Settings.Updates.SkippedVersion = null;
+                        }
+                        _bannerDismissedVersion = null;
+                        _availableUpdate = outcome.Update.Clone();
+                    }
+                    else if (!isSkipped)
+                    {
+                        if (!isDismissed)
+                        {
+                            _availableUpdate = outcome.Update.Clone();
+                        }
+
+                        if (!string.Equals(Settings.Updates.LastNotifiedVersion, outcome.Update.Version, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Settings.Updates.LastNotifiedVersion = outcome.Update.Version;
+                            toastToShow = outcome.Update.Clone();
+                        }
+                    }
+                }
+                else if (outcome.Status == UpdateCheckStatus.UpToDate)
+                {
+                    _availableUpdate = null;
+                    if (Settings.Updates.CachedUpdate is not null)
+                    {
+                        Settings.Updates.CachedUpdate = null;
+                        shouldSave = true;
+                    }
+                }
+            }
+
+            if (shouldSave)
+            {
+                SaveSettings();
+            }
+
+            StateChanged?.Invoke();
+
+            if (toastToShow is not null)
+            {
+                UpdateNotificationRequested?.Invoke(toastToShow);
+            }
+
+            return outcome;
+        }
+        finally
+        {
+            _updateCheckLock.Release();
+        }
+    }
+
+    public void SkipUpdateVersion(string version)
+    {
+        if (string.IsNullOrWhiteSpace(version)) return;
+        lock (_stateLock)
+        {
+            Settings.Updates ??= new UpdateSettings();
+            Settings.Updates.SkippedVersion = version.Trim();
+            if (_availableUpdate is not null && string.Equals(_availableUpdate.Version, Settings.Updates.SkippedVersion, StringComparison.OrdinalIgnoreCase))
+            {
+                _availableUpdate = null;
+            }
+        }
+        SaveSettings();
+        StateChanged?.Invoke();
+    }
+
+    public void DismissAvailableUpdateBanner()
+    {
+        lock (_stateLock)
+        {
+            if (_availableUpdate is not null)
+            {
+                _bannerDismissedVersion = _availableUpdate.Version;
+                _availableUpdate = null;
+            }
+        }
+        StateChanged?.Invoke();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
         AppEventMonitoringChanged?.Invoke(false);
+        _updateBackgroundCts?.Cancel();
+        _updateBackgroundCts?.Dispose();
+        _updateService.Dispose();
+        _updateCheckLock.Dispose();
         _scheduleTimer.Dispose();
         _delayedGameCheckTimer.Dispose();
         _calibrationTimer.Dispose();

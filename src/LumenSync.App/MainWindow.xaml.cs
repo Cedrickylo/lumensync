@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
+using LumenSync.App.Dialogs;
 using LumenSync.App.Pages;
 using LumenSync.App.Services;
 using LumenSync.Core.Engine;
@@ -35,6 +36,7 @@ public sealed partial class MainWindow : Window
     private bool _subscriptionsDetached;
     private bool _isAnimatingClose;
     private bool _forceImmediateClose;
+    private bool _isUpdateDialogOpen;
 
     public string CurrentNavTag => _currentNavTag;
     public bool IsMinimizedToTaskbar { get; private set; }
@@ -539,6 +541,18 @@ public sealed partial class MainWindow : Window
             bool eco = engine.IsEcoQosActive;
             bool game = engine.IsGameModeActive;
 
+            var availUpdate = engine.AvailableUpdate;
+            if (availUpdate is not null)
+            {
+                UpdateInfoBar.Title = $"LumenSync v{availUpdate.Version} is available";
+                UpdateInfoBar.Message = "View release notes and update automatically in-app.";
+                UpdateInfoBar.IsOpen = true;
+            }
+            else if (UpdateInfoBar.IsOpen)
+            {
+                UpdateInfoBar.IsOpen = false;
+            }
+
             var selDev = AppController.Current.GetSelectedDevice();
             var activeSnap = snaps.FirstOrDefault(s => s.Id == selDev?.Id) ?? snaps.FirstOrDefault();
 
@@ -674,6 +688,43 @@ public sealed partial class MainWindow : Window
         var hist = engine.Settings.RecentHistory.TakeLast(6).Reverse().Select(h => $"{h.Timestamp.LocalDateTime:HH:mm:ss} [{h.Category}] {h.Summary}").ToList();
         ConnHistoryBody.Text = hist.Count > 0 ? string.Join("\n", hist) : "History recording is off or empty (enable in Settings).";
     }
+
+    public async Task ShowUpdateDialogAsync(AvailableUpdateInfo? overrideUpdate = null)
+    {
+        if (_isUpdateDialogOpen || _subscriptionsDetached) return;
+
+        var update = overrideUpdate ?? AppController.Current.Engine.AvailableUpdate ?? AppController.Current.Settings.Updates.CachedUpdate;
+        if (update is null) return;
+
+        // Wait briefly for RootGrid XamlRoot if invoked immediately during cold window startup
+        for (int i = 0; i < 15 && RootGrid.XamlRoot is null; i++)
+        {
+            await Task.Delay(30);
+        }
+        if (RootGrid.XamlRoot is null) return;
+
+        _isUpdateDialogOpen = true;
+        try
+        {
+            var dialog = new UpdateDialog(update)
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                RequestedTheme = RootGrid.ActualTheme
+            };
+            await dialog.ShowAsync();
+        }
+        catch { }
+        finally
+        {
+            _isUpdateDialogOpen = false;
+        }
+    }
+
+    private void OnUpdateBannerViewClick(object sender, RoutedEventArgs e)
+        => _ = ShowUpdateDialogAsync();
+
+    private void OnUpdateBannerCloseClick(InfoBar sender, object args)
+        => AppController.Current.Engine.DismissAvailableUpdateBanner();
 
     private void OnFooterExportReportClick(object sender, RoutedEventArgs e)
     {

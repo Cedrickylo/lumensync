@@ -5,7 +5,7 @@
 
 #define AppName "LumenSync"
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #define AppPublisher "LumenSync"
 #define AppExeName "LumenSync.exe"
@@ -79,8 +79,14 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Flags: nowait postinstall; Check: IsAutoUpdateRelaunch
 
 [Code]
+function IsAutoUpdateRelaunch(): Boolean;
+begin
+  Result := ExpandConstant('{param:AUTOUPDATE|0}') = '1';
+end;
+
 procedure StopRunningLumenSync();
 var
   ResultCode: Integer;

@@ -10,7 +10,7 @@
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/en-us/download/dotnet/11.0)
 [![WinUI 3](https://img.shields.io/badge/UI-WinUI%203%20(Windows%20App%20SDK%201.8)-0067C0?style=flat-square)](https://learn.microsoft.com/en-us/windows/apps/winui/winui3/)
 [![C#](https://img.shields.io/badge/Language-C%23%2015-239120?style=flat-square&logo=csharp)](https://learn.microsoft.com/en-us/dotnet/csharp/)
-[![Version](https://img.shields.io/badge/Version-1.0.0-blue?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.1.0-blue?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
 *Pure native WinUI 3 · Zero WebView2 overhead · Zero kernel drivers · Automatic Windows Efficiency Mode (EcoQoS) · Strictly local-first*
@@ -386,10 +386,10 @@ The repository includes an end-to-end release pipeline at [`installer/build-inst
 5. Compiles the per-user (`PrivilegesRequired=lowest`, zero UAC) `lzma2/ultra64` installer using Inno Setup 6 (`ISCC.exe`).
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Version "1.0.0"
+powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Version "1.1.0"
 ```
 
-**Output:** `dist\LumenSync-Setup-1.0.0-x64.exe`
+**Output:** `dist\LumenSync-Setup-1.1.0-x64.exe`
 
 #### B. Standalone Trimmed Self-Contained Folder Publish *(no .NET 11 runtime required on target PC)*
 

@@ -13,6 +13,7 @@ public sealed partial class SettingsPage : Page
 {
     private bool _suppress = true;
     private bool _isCompact;
+    private bool _isCheckingUpdates;
 
     public SettingsPage()
     {
@@ -21,7 +22,17 @@ public sealed partial class SettingsPage : Page
         {
             ApplyResponsiveLayout();
             LoadSettings();
+            AppController.Current.Engine.StateChanged += OnEngineStateChanged;
         };
+        Unloaded += (_, _) =>
+        {
+            AppController.Current.Engine.StateChanged -= OnEngineStateChanged;
+        };
+    }
+
+    private void OnEngineStateChanged()
+    {
+        DispatcherQueue.TryEnqueue(RefreshUpdateSectionStatus);
     }
 
     private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
@@ -59,6 +70,9 @@ public sealed partial class SettingsPage : Page
 
             DiagExtraCol.Width = new GridLength(0);
             Grid.SetRow(DiagSecondaryButtons, 1); Grid.SetColumn(DiagSecondaryButtons, 0);
+
+            UpdateCustomCol.Width = new GridLength(0);
+            Grid.SetRow(UpdateCustomDaysBox, 1); Grid.SetColumn(UpdateCustomDaysBox, 0);
         }
         else
         {
@@ -83,6 +97,9 @@ public sealed partial class SettingsPage : Page
 
             DiagExtraCol.Width = GridLength.Auto;
             Grid.SetRow(DiagSecondaryButtons, 0); Grid.SetColumn(DiagSecondaryButtons, 1);
+
+            UpdateCustomCol.Width = new GridLength(200);
+            Grid.SetRow(UpdateCustomDaysBox, 0); Grid.SetColumn(UpdateCustomDaysBox, 1);
         }
     }
 
@@ -138,8 +155,116 @@ public sealed partial class SettingsPage : Page
             ? "Status: Efficiency Mode Active (EcoQoS)"
             : "Status: Standard Performance";
 
+        s.Updates ??= new UpdateSettings();
+        UpdateCurrentVersionText.Text = $"v{AppVersionInfo.CurrentVersion}";
+        SelectByTag(UpdateFrequencyCombo, s.Updates.Frequency.ToString());
+        UpdateCustomDaysBox.Value = Math.Clamp(s.Updates.CustomIntervalDays, 1, 365);
+        UpdateCustomDaysBox.Visibility = s.Updates.Frequency == UpdateCheckFrequency.Custom ? Visibility.Visible : Visibility.Collapsed;
+        RefreshUpdateSectionStatus();
+
         _suppress = false;
     }
+
+    private void RefreshUpdateSectionStatus()
+    {
+        var eng = AppController.Current.Engine;
+        var upd = AppController.Current.Settings.Updates ?? new UpdateSettings();
+        string lastChecked = upd.LastCheckedUtc.HasValue
+            ? $"Last checked {upd.LastCheckedUtc.Value.LocalDateTime:MMM d, yyyy 'at' h:mm tt}"
+            : "Never checked";
+
+        var avail = eng.AvailableUpdate;
+        if (avail is not null)
+        {
+            UpdateStatusCaption.Text = $"Update v{avail.Version} is available · {lastChecked}.";
+            ViewAvailableUpdateBtn.Content = $"View v{avail.Version} & update";
+            ViewAvailableUpdateBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            string modeNote = upd.Frequency == UpdateCheckFrequency.Off
+                ? "Automatic checks off (manual only)"
+                : $"Checks stable GitHub Releases every {upd.GetEffectiveIntervalDays()} day{(upd.GetEffectiveIntervalDays() == 1 ? "" : "s")} · Skipped silently when offline";
+            UpdateStatusCaption.Text = $"{lastChecked} · {modeNote}.";
+            ViewAvailableUpdateBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnUpdateFrequencyChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress) return;
+        if ((UpdateFrequencyCombo.SelectedItem as ComboBoxItem)?.Tag is string tag
+            && Enum.TryParse<UpdateCheckFrequency>(tag, out var freq))
+        {
+            var upd = AppController.Current.Settings.Updates ??= new UpdateSettings();
+            upd.Frequency = freq;
+            UpdateCustomDaysBox.Visibility = freq == UpdateCheckFrequency.Custom ? Visibility.Visible : Visibility.Collapsed;
+            AppController.Current.Engine.SaveSettings();
+            RefreshUpdateSectionStatus();
+        }
+    }
+
+    private void OnUpdateCustomDaysChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_suppress || double.IsNaN(args.NewValue)) return;
+        var upd = AppController.Current.Settings.Updates ??= new UpdateSettings();
+        upd.CustomIntervalDays = Math.Clamp((int)Math.Round(args.NewValue), 1, 365);
+        AppController.Current.Engine.SaveSettings();
+        RefreshUpdateSectionStatus();
+    }
+
+    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        if (_isCheckingUpdates) return;
+        _isCheckingUpdates = true;
+        CheckUpdatesBtn.IsEnabled = false;
+        CheckUpdatesSpinner.Visibility = Visibility.Visible;
+        CheckUpdatesSpinner.IsActive = true;
+        CheckUpdatesBtnText.Text = "Checking...";
+
+        try
+        {
+            var outcome = await AppController.Current.Engine.CheckForUpdatesAsync(isManual: true);
+            RefreshUpdateSectionStatus();
+
+            switch (outcome.Status)
+            {
+                case UpdateCheckStatus.UpdateAvailable when outcome.Update is not null:
+                    SettingsInfoBar.IsOpen = false;
+                    await AppController.Current.ShowUpdateDialogAsync(outcome.Update);
+                    break;
+                case UpdateCheckStatus.UpToDate:
+                    SettingsInfoBar.Severity = InfoBarSeverity.Success;
+                    SettingsInfoBar.Message = outcome.Message;
+                    SettingsInfoBar.IsOpen = true;
+                    break;
+                case UpdateCheckStatus.OfflineSkipped:
+                    SettingsInfoBar.Severity = InfoBarSeverity.Informational;
+                    SettingsInfoBar.Message = outcome.Message;
+                    SettingsInfoBar.IsOpen = true;
+                    break;
+                default:
+                    SettingsInfoBar.Severity = InfoBarSeverity.Warning;
+                    SettingsInfoBar.Message = string.IsNullOrWhiteSpace(outcome.Message)
+                        ? "Couldn't check for updates right now. Try again later."
+                        : outcome.Message;
+                    SettingsInfoBar.IsOpen = true;
+                    break;
+            }
+        }
+        finally
+        {
+            _isCheckingUpdates = false;
+            CheckUpdatesSpinner.IsActive = false;
+            CheckUpdatesSpinner.Visibility = Visibility.Collapsed;
+            CheckUpdatesBtnText.Text = "Check for updates";
+            CheckUpdatesBtn.IsEnabled = true;
+            RefreshUpdateSectionStatus();
+        }
+    }
+
+    private void OnViewAvailableUpdateClick(object sender, RoutedEventArgs e)
+        => _ = AppController.Current.ShowUpdateDialogAsync();
 
     private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
     {

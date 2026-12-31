@@ -54,6 +54,9 @@ public sealed class RemoteEngineClient : ILumenSyncEngine
     private int _engineRestartCount;
     private int _captureRestartCount;
     private string _lastMainNavTag = "home";
+    private AvailableUpdateInfo? _availableUpdate;
+    private UpdateCheckStatus _lastUpdateCheckStatus = UpdateCheckStatus.None;
+    private string _lastUpdateStatusMessage = string.Empty;
     private bool _desiredMainVisible;
     private bool _desiredQuickVisible;
 
@@ -79,6 +82,12 @@ public sealed class RemoteEngineClient : ILumenSyncEngine
     public int CaptureProcessId => _captureProcessId;
     public int EngineRestartCount => _engineRestartCount;
     public int CaptureRestartCount => _captureRestartCount;
+    public AvailableUpdateInfo? AvailableUpdate
+    {
+        get { lock (_stateLock) return _availableUpdate?.Clone(); }
+    }
+    public UpdateCheckStatus LastUpdateCheckStatus => _lastUpdateCheckStatus;
+    public string LastUpdateStatusMessage => _lastUpdateStatusMessage;
 
     public string LastMainNavTag
     {
@@ -302,6 +311,9 @@ public sealed class RemoteEngineClient : ILumenSyncEngine
             {
                 _lastMainNavTag = dto.LastMainNavTag;
             }
+            _availableUpdate = dto.AvailableUpdate?.Clone();
+            _lastUpdateCheckStatus = dto.LastUpdateCheckStatus;
+            _lastUpdateStatusMessage = dto.LastUpdateStatusMessage ?? string.Empty;
         }
     }
 
@@ -721,6 +733,65 @@ public sealed class RemoteEngineClient : ILumenSyncEngine
  }
 }
 """;
+    }
+
+    public async Task<UpdateCheckOutcome> CheckForUpdatesAsync(bool isManual = true, CancellationToken ct = default)
+    {
+        var resp = await SendRequestAsync(
+            "CheckForUpdates",
+            Serialize(new IpcBoolValue { Value = isManual }, LumenSyncCompactJsonContext.Default.IpcBoolValue),
+            timeoutMs: 20000,
+            ct).ConfigureAwait(false);
+
+        var outcome = Deserialize(resp?.PayloadJson, LumenSyncCompactJsonContext.Default.UpdateCheckOutcome);
+        if (outcome is not null)
+        {
+            lock (_stateLock)
+            {
+                _lastUpdateCheckStatus = outcome.Status;
+                _lastUpdateStatusMessage = outcome.Message;
+                if (outcome.Status == UpdateCheckStatus.UpdateAvailable && outcome.Update is not null)
+                {
+                    _availableUpdate = outcome.Update.Clone();
+                }
+                else if (outcome.Status == UpdateCheckStatus.UpToDate)
+                {
+                    _availableUpdate = null;
+                }
+            }
+            StateChanged?.Invoke();
+            return outcome;
+        }
+
+        return new UpdateCheckOutcome
+        {
+            Status = UpdateCheckStatus.Failed,
+            Message = "Unable to reach the LumenSync background engine right now."
+        };
+    }
+
+    public void SkipUpdateVersion(string version)
+    {
+        lock (_stateLock)
+        {
+            Settings.Updates.SkippedVersion = version;
+            if (_availableUpdate is not null && string.Equals(_availableUpdate.Version, version, StringComparison.OrdinalIgnoreCase))
+            {
+                _availableUpdate = null;
+            }
+        }
+        FireAndForget("SkipUpdateVersion", Serialize(new IpcStringValue { Value = version }, LumenSyncCompactJsonContext.Default.IpcStringValue));
+        StateChanged?.Invoke();
+    }
+
+    public void DismissAvailableUpdateBanner()
+    {
+        lock (_stateLock)
+        {
+            _availableUpdate = null;
+        }
+        FireAndForget("DismissUpdateBanner", null);
+        StateChanged?.Invoke();
     }
 
     public async Task RequestQuitAsync()

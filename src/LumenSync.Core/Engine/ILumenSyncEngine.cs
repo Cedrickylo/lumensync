@@ -30,6 +30,9 @@ public interface ILumenSyncEngine : IAsyncDisposable
     int EngineRestartCount { get; }
     int CaptureRestartCount { get; }
     string LastMainNavTag { get; set; }
+    AvailableUpdateInfo? AvailableUpdate { get; }
+    UpdateCheckStatus LastUpdateCheckStatus { get; }
+    string LastUpdateStatusMessage { get; }
 
     event Action? StateChanged;
     event Action<IReadOnlyList<LightDeviceSnapshot>>? PreviewUpdated;
@@ -85,5 +88,8 @@ public interface ILumenSyncEngine : IAsyncDisposable
     List<LightDeviceSnapshot> GetDeviceSnapshots();
     void SyncIntegrationsFromSettings();
     string ExportCs2GsiConfig();
+    Task<UpdateCheckOutcome> CheckForUpdatesAsync(bool isManual = true, CancellationToken ct = default);
+    void SkipUpdateVersion(string version);
+    void DismissAvailableUpdateBanner();
     Task RequestQuitAsync();
 }

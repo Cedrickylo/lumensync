@@ -21,6 +21,7 @@ public static class SettingsStore
 
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
     public static string SequencesDirectory => Path.Combine(DataDirectory, "sequences");
+    public static string UpdatesDirectory => Path.Combine(DataDirectory, "updates");
     public static string CrashLogPath => Path.Combine(DataDirectory, "crash.log");
 
     private static readonly global::System.Threading.Lock s_saveLock = new();
@@ -171,6 +172,7 @@ public static class SettingsStore
         target.Comfort = source.Comfort;
         target.AmbientSensor = source.AmbientSensor;
         target.Integrations = source.Integrations;
+        target.Updates = source.Updates ?? new UpdateSettings();
         target.QuietHours = source.QuietHours;
 
         target.Devices.Clear();
@@ -428,7 +430,7 @@ public static class SettingsStore
         var payload = new DiagnosticsReport
         {
             App = "LumenSync",
-            Version = "1.0.0",
+            Version = AppVersionInfo.CurrentVersion,
             Runtime = $".NET {Environment.Version.Major}.{Environment.Version.Minor}",
             OsVersion = Environment.OSVersion.VersionString,
             EcoQosActive = ecoQosActive,

@@ -65,6 +65,11 @@ internal static class EngineProcess
         engine.StateChanged += () => ScheduleStateBroadcast(engine);
         engine.TrayVisualStateChanged += (_, _) => ScheduleTrayBroadcast(engine);
         engine.AppEventMonitoringChanged += _ => ScheduleTrayBroadcast(engine);
+        engine.UpdateNotificationRequested += info =>
+        {
+            string json = JsonSerializer.Serialize(info, LumenSyncCompactJsonContext.Default.AvailableUpdateInfo);
+            _ = BroadcastEventAsync("ShowUpdateNotification", json, roleFilter: "supervisor");
+        };
         engine.PreviewUpdated += snaps => BroadcastPreviewBatch(snaps);
         engine.QuitRequested += () =>
         {
@@ -628,6 +633,25 @@ internal static class EngineProcess
                         payloadJson = JsonSerializer.Serialize(new IpcStringValue { Value = cfg }, LumenSyncCompactJsonContext.Default.IpcStringValue);
                         break;
                     }
+
+                case "CheckForUpdates":
+                    {
+                        var r = Deserialize<IpcBoolValue>(req.PayloadJson, LumenSyncCompactJsonContext.Default.IpcBoolValue);
+                        var outcome = await engine.CheckForUpdatesAsync(r?.Value ?? true, ct).ConfigureAwait(false);
+                        payloadJson = JsonSerializer.Serialize(outcome, LumenSyncCompactJsonContext.Default.UpdateCheckOutcome);
+                        break;
+                    }
+
+                case "SkipUpdateVersion":
+                    {
+                        var r = Deserialize<IpcStringValue>(req.PayloadJson, LumenSyncCompactJsonContext.Default.IpcStringValue);
+                        if (!string.IsNullOrWhiteSpace(r?.Value)) engine.SkipUpdateVersion(r.Value);
+                        break;
+                    }
+
+                case "DismissUpdateBanner":
+                    engine.DismissAvailableUpdateBanner();
+                    break;
 
                 case "HandleSleep":
                     {

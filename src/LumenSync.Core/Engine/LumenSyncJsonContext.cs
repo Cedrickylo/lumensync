@@ -19,7 +19,7 @@ public sealed class DiagnosticsDeviceEntry
 public sealed class DiagnosticsReport
 {
     public string App { get; init; } = "LumenSync";
-    public string Version { get; init; } = "1.0.0";
+    public string Version { get; init; } = AppVersionInfo.CurrentVersion;
     public string Runtime { get; init; } = string.Empty;
     public string OsVersion { get; init; } = string.Empty;
     public bool EcoQosActive { get; init; }
@@ -46,6 +46,11 @@ public sealed class DiagnosticsReport
 [JsonSerializable(typeof(UsbHandoffBundle))]
 [JsonSerializable(typeof(RgbSequenceRecording))]
 [JsonSerializable(typeof(DiagnosticsReport))]
+[JsonSerializable(typeof(UpdateSettings))]
+[JsonSerializable(typeof(AvailableUpdateInfo))]
+[JsonSerializable(typeof(UpdateCheckOutcome))]
+[JsonSerializable(typeof(GitHubReleaseDto))]
+[JsonSerializable(typeof(GitHubAssetDto))]
 public partial class LumenSyncJsonContext : JsonSerializerContext;
 
 /// <summary>
@@ -85,4 +90,7 @@ public partial class LumenSyncJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(IpcStringListValue))]
 [JsonSerializable(typeof(IpcDiscoveredDeviceList))]
 [JsonSerializable(typeof(IpcUiActivationCommand))]
+[JsonSerializable(typeof(AvailableUpdateInfo))]
+[JsonSerializable(typeof(UpdateCheckOutcome))]
+[JsonSerializable(typeof(UpdateSettings))]
 public partial class LumenSyncCompactJsonContext : JsonSerializerContext;

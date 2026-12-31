@@ -22,6 +22,7 @@ public static class Program
 
     internal static bool LaunchQuickControlsOnly { get; private set; }
     internal static bool LaunchQuickControlsPrewarm { get; private set; }
+    internal static bool LaunchShowUpdateDialog { get; private set; }
 
     internal static RemoteEngineClient? TakePrewarmedEngine()
         => Interlocked.Exchange(ref s_prewarmedEngine, null);
@@ -32,6 +33,7 @@ public static class Program
         bool startMinimized = args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         bool startQuick = args.Any(a => a.Equals("--quick", StringComparison.OrdinalIgnoreCase));
         bool startQuickPrewarm = args.Any(a => a.Equals("--quick-prewarm", StringComparison.OrdinalIgnoreCase));
+        bool startShowUpdate = args.Any(a => a.Equals("--show-update", StringComparison.OrdinalIgnoreCase));
 
         // Always ensure the fault-isolated Tray Supervisor + Headless Engine processes are running
         EnsureSupervisorProcessRunning();
@@ -49,13 +51,14 @@ public static class Program
             if (startQuickPrewarm) return;
 
             // Activate the already-running UI process cleanly via Named Pipe
-            string action = startQuick ? "ToggleQuick" : "ShowMain";
+            string action = startShowUpdate ? "ShowUpdate" : (startQuick ? "ToggleQuick" : "ShowMain");
             TrySignalExistingUi(action);
             return;
         }
 
         LaunchQuickControlsOnly = startQuick;
         LaunchQuickControlsPrewarm = startQuickPrewarm;
+        LaunchShowUpdateDialog = startShowUpdate;
 
         // Enable .NET Multicore JIT (parallel background JIT on startup; 0 MB idle RAM when closed)
         try

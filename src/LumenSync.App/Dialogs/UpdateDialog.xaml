@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="LumenSync.App.Dialogs.UpdateDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Update available"
+    PrimaryButtonText="Download &amp; Update"
+    SecondaryButtonText="Skip this version"
+    CloseButtonText="Later"
+    DefaultButton="Primary"
+    PrimaryButtonClick="OnPrimaryButtonClick"
+    SecondaryButtonClick="OnSecondaryButtonClick"
+    Closing="OnDialogClosing">
+
+    <Grid Width="480" MaxWidth="520" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Version & release metadata header -->
+        <Border Grid.Row="0" Style="{StaticResource SubtleSurfaceCardStyle}">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Spacing="3">
+                    <TextBlock x:Name="ReleaseTitleText" Text="LumenSync" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock x:Name="ReleaseMetaText" Text="" Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Grid.Column="1" VerticalAlignment="Center" CornerRadius="6" Padding="8,4"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                    <TextBlock x:Name="VersionTransitionText" Text="v1.0.0 → v1.1.0" FontSize="12" FontWeight="SemiBold"
+                               Typography.NumeralAlignment="Tabular" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Inline status / error InfoBar -->
+        <InfoBar x:Name="DialogInfoBar" Grid.Row="1" IsOpen="False" IsClosable="True" Severity="Error" />
+
+        <!-- Native Markdown Release Notes Viewer (Zero WebView2) -->
+        <Border Grid.Row="2" MaxHeight="290" MinHeight="120"
+                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1" CornerRadius="6" Padding="12">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="ReleaseNotesContainer" Spacing="6" />
+            </ScrollViewer>
+        </Border>
+
+        <!-- Live Download & SHA-256 Verification Progress -->
+        <StackPanel x:Name="ProgressPanel" Grid.Row="3" Spacing="6" Visibility="Collapsed">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ProgressStatusText" Grid.Column="0" Text="Downloading update..." Style="{StaticResource MutedCaptionStyle}" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="ProgressPercentText" Grid.Column="1" Text="0%" Style="{StaticResource MutedTabularNumberStyle}" />
+            </Grid>
+            <ProgressBar x:Name="DownloadProgressBar" Minimum="0" Maximum="100" Value="0" IsIndeterminate="False" />
+        </StackPanel>
+
+        <!-- Subtle GitHub fallback link + security note -->
+        <Grid Grid.Row="4" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="InstallHintText" Grid.Column="0" VerticalAlignment="Center"
+                       Text="Verified with SHA-256 before installing."
+                       Style="{StaticResource MutedCaptionStyle}" TextWrapping="Wrap" />
+            <HyperlinkButton x:Name="ViewOnGitHubLink" Grid.Column="1" Content="View on GitHub"
+                             Padding="6,2" FontSize="12" Click="OnViewOnGitHubClick" />
+        </Grid>
+    </Grid>
+</ContentDialog>

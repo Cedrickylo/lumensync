@@ -82,7 +82,7 @@ public sealed class AppController : IAsyncDisposable
         return Settings.Devices.FirstOrDefault(d => d.Id == SelectedDeviceId) ?? Settings.Devices[0];
     }
 
-    public async Task InitializeAsync(bool startQuickOnly, bool startQuickPrewarm = false)
+    public async Task InitializeAsync(bool startQuickOnly, bool startQuickPrewarm = false, bool showUpdateDialog = false)
     {
         // Start Windows 11 24H2+ Energy Saver & legacy Battery Saver monitoring BEFORE creating any window,
         // waiting briefly (~150ms) for the initial GUID_ENERGY_SAVER_STATUS callback so startup snaps accurately.
@@ -132,6 +132,10 @@ public sealed class AppController : IAsyncDisposable
         else if (_mainWindow is null)
         {
             ShowMainWindowSync();
+            if (showUpdateDialog)
+            {
+                _ = ShowUpdateDialogAsync();
+            }
         }
     }
 
@@ -179,6 +183,9 @@ public sealed class AppController : IAsyncDisposable
             case "ShowMain":
                 ShowMainWindow();
                 break;
+            case "ShowUpdate":
+                ShowMainWindowAndUpdateDialog();
+                break;
             case "ShowQuick":
                 if (!Settings.EnableQuickControls)
                     ShowMainWindow();
@@ -208,6 +215,37 @@ public sealed class AppController : IAsyncDisposable
     {
         if (UiDispatcher.HasThreadAccess) ShowMainWindowSync();
         else UiDispatcher.TryEnqueue(ShowMainWindowSync);
+    }
+
+    public void ShowMainWindowAndUpdateDialog(AvailableUpdateInfo? specificUpdate = null)
+    {
+        UiDispatcher.TryEnqueue(() =>
+        {
+            ShowMainWindowSync();
+            _ = ShowUpdateDialogAsync(specificUpdate);
+        });
+    }
+
+    public async Task ShowUpdateDialogAsync(AvailableUpdateInfo? specificUpdate = null)
+    {
+        var update = specificUpdate ?? Engine.AvailableUpdate ?? Settings.Updates.CachedUpdate;
+        if (update is null) return;
+
+        var tcs = new TaskCompletionSource();
+        UiDispatcher.TryEnqueue(async () =>
+        {
+            try
+            {
+                if (_mainWindow is null) ShowMainWindowSync();
+                if (_mainWindow is not null)
+                {
+                    await _mainWindow.ShowUpdateDialogAsync(update);
+                }
+            }
+            catch { }
+            finally { tcs.TrySetResult(); }
+        });
+        await tcs.Task.ConfigureAwait(false);
     }
 
     public void NavigateToSubPage(Type pageType, string subTitle, object? parameter = null)
@@ -756,6 +794,45 @@ public sealed class AppController : IAsyncDisposable
                 try { _mainWindow?.ForceClose(); } catch { }
                 Application.Current.Exit();
             });
+        });
+    }
+
+    /// <summary>
+    /// Coordinates a graceful full shutdown of Engine, Capture, and Supervisor before launching the
+    /// verified auto-update installer/applier so all file locks and USB/BLE handles are released cleanly.
+    /// </summary>
+    public async Task PrepareAndLaunchUpdateAsync(Action launchInstallerAction)
+    {
+        if (_isExiting) return;
+        _isExiting = true;
+        CancelWarmIdleTimer();
+
+        try
+        {
+            try
+            {
+                await Engine.RequestQuitAsync().ConfigureAwait(false);
+            }
+            catch { }
+
+            // Brief pause so Engine saves settings, turns off lights, and Supervisor exits cleanly
+            await Task.Delay(320).ConfigureAwait(false);
+
+            // Spawn verified installer/applier BEFORE exiting UI process
+            launchInstallerAction();
+        }
+        catch
+        {
+            _isExiting = false;
+            throw;
+        }
+
+        await DisposeAsync().ConfigureAwait(false);
+        UiDispatcher.TryEnqueue(() =>
+        {
+            try { _quickWindow?.ClosePermanently(); } catch { }
+            try { _mainWindow?.ForceClose(); } catch { }
+            Application.Current.Exit();
         });
     }
 

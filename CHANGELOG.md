@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.0] - 2026-12-31
+
+### Added
+
+#### Native GitHub Releases Auto-Updater
+- **Background Update Checker:** Checks stable releases on GitHub (`cedrickylo/lumensync`) asynchronously in the background without blocking app startup, UI rendering, or lighting loops.
+- **Flexible Schedule Controls in Settings:** Configure automatic checks for **Every 7 days (default)**, preset intervals (**Every day**, **3 days**, **14 days**, **30 days**), a **Custom interval (1–365 days)**, or turn automatic checks **Off (Manual only)** — plus on-demand **Check for updates** buttons in both **Settings** and **About**.
+- **Offline-Aware & Rate-Limit Friendly:** Uses native Windows NCSI connectivity detection (`NetworkInformation`) to skip checks silently with zero errors when offline (and avoids metered connections for automatic checks), plus HTTP `ETag` (`304 Not Modified`) caching.
+- **Native Windows 11 Notifications & Release Notes Viewer:** Surfaces new releases via native Windows 11 system tray notifications, a tray right-click menu entry, a dismissible WinUI 3 `InfoBar` banner, and a native WinUI 3 `ContentDialog` rendering Markdown release notes directly with zero WebView2 overhead.
+- **One-Click Verified Auto-Update:** Streams the matching release asset with live download progress and cancellation, enforces **SHA-256 verification** against `SHA256SUMS.txt` on trusted GitHub HTTPS hosts, gracefully shuts down lighting transports, and applies the update automatically with automatic relaunch for both **Inno Setup** (zero-UAC silent upgrade) and **Portable ZIP** builds.
+
+### Changed
+- **Dynamic Version Reporting:** Replaced hardcoded `1.0.0` version strings in the **About** page and privacy-scrubbed diagnostics report with live assembly metadata (`AppVersionInfo`).
+
+---
+
 ## [1.0.0] - 2026-12-26
 
 ### Added

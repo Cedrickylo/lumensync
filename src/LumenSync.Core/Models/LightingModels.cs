@@ -339,6 +339,7 @@ public sealed class AppSettings
     public ComfortSettings Comfort { get; set; } = new();
     public AmbientSensorSettings AmbientSensor { get; set; } = new();
     public OptInIntegrationsSettings Integrations { get; set; } = new();
+    public UpdateSettings Updates { get; set; } = new();
 
     public List<LightDeviceConfig> Devices { get; set; } = new();
     public List<SyncGroupConfig> SyncGroups { get; set; } = new();
